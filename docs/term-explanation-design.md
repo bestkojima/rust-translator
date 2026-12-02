@@ -1,6 +1,6 @@
 # 名词解释与追问：需求对齐
 
-状态：用户已调用 implement-spec，授权按下述规格实现。集成分支为 feature/term-explanation；原型仅作为设计参考，不直接合并。
+状态：集成实现与审查修复完成，版本 0.2.0，见 PR #5。集成分支为 feature/term-explanation；原型仅作为设计参考，没有直接合并。真实网关与原生交互验证状态见实施记录。
 
 ## 交互原型
 
@@ -8,7 +8,7 @@
 - 原型分支：[prototype/term-explanation](https://github.com/bestkojima/rust-translator/tree/prototype/term-explanation)，主源提交 `a464dee`；原型代码与截图仅保存在该独立分支。
 - [实施问题与反馈入口](https://github.com/bestkojima/rust-translator/issues/1)已保存原型来源和待验证决策。
 - 浏览器打开原型分支中的 `src/term-explanation.prototype.html` 即可运行。六个引导场景与自由操作均使用内存中的演示数据，不需要服务器、依赖或 Key。
-- 原型不调用真实网关，不改变正在运行的一划；用户反馈后再将已验证决策整合到正式实现。
+- 原型不调用真实网关，不改变正在运行的一划；用户随后授权 implement-spec，正式代码按已确认规格独立实现，原型保留为来源。
 
 ## 已确认
 
