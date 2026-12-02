@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <title>一划 · 名词解释交互原型</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; color: #283d32; background: #f5f6f1; font-size: 14px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .45; }
+    button:focus-visible, textarea:focus-visible { outline: 3px solid #a0c8ad; outline-offset: 3px; }
+    button { border: 1px solid #dce4d9; color: #375842; background: #fff; border-radius: 8px; padding: 9px 12px; }
+    button:hover:not(:disabled) { background: #edf4e9; border-color: #b2c7b4; }
+    .primary { background: #275d43; color: white; border-color: #275d43; }
+    .primary:hover:not(:disabled) { background: #194a32; }
+    .danger { color: #a34d3a; }
+    .page { max-width: 1280px; margin: auto; padding: 32px 30px 40px; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 24px; }
+    .eyebrow { color: #588367; letter-spacing: .12em; font-size: 12px; font-weight: 600; }
+    h1 { margin: 8px 0 9px; font-size: 29px; font-weight: 650; letter-spacing: -.04em; }
+    .intro { margin: 0; max-width: 740px; color: #718074; line-height: 1.8; }
+    .intro strong { color: #45634d; font-weight: 600; }
+    .reset { margin-top: 24px; white-space: nowrap; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 414px; gap: 28px; align-items: start; }
+    h2 { font-size: 16px; margin: 0 0 14px; font-weight: 650; }
+    h3 { font-size: 13px; margin: 0; font-weight: 600; }
+    .state { padding: 19px 21px; background: #fff; border: 1px solid #e1e7dc; border-radius: 13px; }
+    .state-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+    .state-heading h2 { margin-bottom: 0; }
+    .phase { color: #39734e; font-size: 13px; font-weight: 600; }
+    .phase[data-error=true] { color: #a7503d; }
+    .state-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px 12px; margin: 20px 0 0; }
+    dt { color: #879285; font-size: 12px; margin-bottom: 5px; }
+    dd { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+    .notice { margin: 17px 0 0; padding-top: 13px; border-top: 1px solid #edf0e9; color: #687f6d; line-height: 1.6; font-size: 12px; }
+    .free-play { padding-top: 25px; }
+    .free-play h2 span { color: #899589; font-size: 12px; font-weight: 400; margin-left: 10px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 16px; }
+    .action-label { color: #7c897d; font-size: 12px; }
+    .actions button { font-size: 12px; padding: 8px 10px; }
+    .backups { display: flex; flex-wrap: wrap; gap: 12px 22px; padding-top: 4px; font-size: 12px; }
+    .backups label { display: flex; gap: 7px; align-items: center; }
+    input[type=checkbox] { accent-color: #347452; width: 15px; height: 15px; }
+    .walkthrough { border-top: 1px solid #dfe5d9; margin-top: 24px; padding-top: 23px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 15px; }
+    .tabs button { border: 0; padding: 7px 10px; font-size: 12px; background: transparent; color: #7c887c; }
+    .tabs button[aria-selected=true] { background: #e4eee0; color: #315f3e; font-weight: 600; }
+    .walkthrough-description { color: #7b877c; font-size: 12px; line-height: 1.75; margin: 0 0 13px; }
+    .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .steps button { display: flex; gap: 9px; align-items: center; text-align: left; font-size: 12px; background: transparent; border-color: #e2e7dd; min-height: 38px; }
+    .steps button.current { background: #fff; border-color: #7fa58a; color: #295f3a; }
+    .step-mark { font-size: 11px; color: #7c9580; flex: none; }
+    .walkthrough-footer { margin-top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; color: #7a897b; font-size: 12px; }
+    .walkthrough-footer button { font-size: 12px; padding: 7px 10px; }
+    .preview-heading { display: flex; align-items: center; justify-content: space-between; color: #7c897c; font-size: 12px; margin: 0 1px 10px; }
+    .preview-side { position: sticky; top: 20px; }
+    .window { height: 660px; display: flex; flex-direction: column; background: white; border: 1px solid #dce5d7; border-radius: 15px; box-shadow: 0 10px 38px #2a493612; overflow: hidden; }
+    .window[hidden] { display: none; }
+    .window-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid #eef1ea; }
+    .brand { display: flex; gap: 8px; align-items: center; font-weight: 650; font-size: 13px; }
+    .brand svg { width: 24px; height: 24px; background: #e9f3e7; color: #3b7954; border-radius: 7px; padding: 4px; }
+    .window-head-actions { display: flex; gap: 4px; }
+    .icon-button { border: 0; width: 28px; height: 28px; display: grid; place-items: center; padding: 6px; background: transparent; color: #7e9282; }
+    .icon-button svg { width: 16px; height: 16px; }
+    .icon-button[aria-pressed=true] { background: #e6f2e6; color: #2c7c4c; }
+    .modes { display: flex; align-items: center; gap: 5px; padding: 10px 14px; border-bottom: 1px solid #eef1ea; }
+    .modes button { border: 0; background: transparent; font-size: 12px; color: #849083; padding: 7px 11px; }
+    .modes button[aria-pressed=true] { background: #eaf3e5; color: #34653f; font-weight: 600; }
+    .model-tag { margin-left: auto; color: #8b998b; font-size: 11px; }
+    .selected { margin: 15px 17px 0; padding: 12px 13px; background: #f5f8f1; border-left: 2px solid #9abc9b; border-radius: 2px 7px 7px 2px; }
+    .selected small { display: block; color: #8e9b8c; font-size: 10px; margin-bottom: 6px; }
+    .selected strong { font-size: 15px; font-weight: 600; }
+    .transcript { flex: 1; overflow: auto; padding: 18px 19px 22px; min-height: 0; }
+    .empty { color: #929f90; font-size: 13px; line-height: 1.8; padding: 14px 0; }
+    .turn + .turn { margin-top: 22px; }
+    .question { background: #eff4eb; padding: 10px 12px; border-radius: 9px; margin: 0 0 13px 28px; font-size: 12px; line-height: 1.65; }
+    .answer-label { display: flex; justify-content: space-between; align-items: center; color: #81987f; font-size: 10px; margin: 0 0 8px; }
+    .answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-size: 13px; color: #36533d; }
+    .sources { display: flex; flex-direction: column; gap: 5px; margin-top: 13px; }
+    .sources a { color: #6b8b6b; font-size: 11px; text-decoration: none; line-height: 1.5; }
+    .sources a:hover { text-decoration: underline; }
+    .sources small { color: #99a393; font-size: 10px; }
+    .turn-error { color: #ae593e; background: #fbf0e8; border-radius: 7px; padding: 10px 11px; margin-top: 12px; font-size: 12px; line-height: 1.7; }
+    .turn-note { margin-top: 8px; color: #9a8368; font-size: 11px; }
+    .live-status { color: #5f8264; font-size: 11px; line-height: 1.5; padding: 8px 17px; border-top: 1px solid #f1f3ed; min-height: 33px; }
+    .composer { padding: 11px 14px 13px; border-top: 1px solid #eaf0e6; }
+    .composer[hidden] { display: none; }
+    textarea { width: 100%; min-height: 58px; max-height: 110px; padding: 10px 11px; resize: vertical; background: #fafbf8; border: 1px solid #e2e9dd; border-radius: 8px; color: #35513d; font-size: 12px; line-height: 1.6; }
+    textarea::placeholder { color: #a0ab9a; }
+    .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; color: #99a18f; font-size: 10px; }
+    .composer-actions button { font-size: 12px; padding: 7px 12px; }
+    .closed { border: 1px dashed #ccd8c5; border-radius: 15px; min-height: 330px; display: grid; place-items: center; text-align: center; padding: 30px; color: #88977f; }
+    .closed[hidden] { display: none; }
+    .closed p { font-size: 13px; line-height: 1.8; max-width: 240px; }
+    .selection-icon { background: #438c69; color: white; border: 0; width: 28px; height: 28px; padding: 5px; border-radius: 50%; display: inline-grid; place-items: center; }
+    .selection-icon svg { width: 18px; height: 18px; }
+    .selection-icon:hover:not(:disabled) { background: #286b4a; }
+    .log { margin-top: 24px; border-top: 1px solid #dfe5d9; padding-top: 20px; }
+    .log summary { color: #71836e; font-size: 12px; cursor: pointer; }
+    .log ol { padding-left: 20px; color: #8a9684; font-size: 12px; line-height: 1.9; }
+    .log li:first-child { color: #456a49; }
+    @media (max-width: 1050px) { .workspace { gap: 20px; grid-template-columns: minmax(0, 1fr) 380px; } .page { padding: 24px 20px; } .state-grid { grid-template-columns: 1fr 1fr; } .steps { grid-template-columns: 1fr; } }
+    @media (max-width: 800px) { .workspace { grid-template-columns: 1fr; } .preview-side { position: static; } .window { max-width: 470px; margin: auto; } .preview-heading { max-width: 470px; margin: 0 auto 10px; } .steps { grid-template-columns: 1fr 1fr; } .page-head { gap: 12px; } h1 { font-size: 24px; } }
+    @media (max-width: 480px) { .page { padding: 22px 15px; } .page-head { display: block; } .reset { margin-top: 14px; } .steps { grid-template-columns: 1fr; } .window { height: 640px; } }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <div>
+        <div class="eyebrow">一划 / 交互与状态原型</div>
+        <h1>解释之后，还能接着问。</h1>
+        <p class="intro">这次验证：追问时，聊天与搜索各自切备用，会话会不会乱？<br><strong>全部内容与故障均为本地演示，不调用 API，不保存对话。</strong></p>
+      </div>
+      <button class="reset" data-action="reset">重新开始</button>
+    </header>
+    <div class="workspace">
+      <div class="control-side">
+        <section class="state" aria-label="当前完整交互状态">
+          <div class="state-heading"><h2>当前状态</h2><span class="phase" id="phase" role="status" aria-live="polite"></span></div>
+          <dl class="state-grid" id="state-grid"></dl>
+          <p class="notice" id="notice"></p>
+        </section>
+        <section class="free-play" aria-labelledby="free-play-title">
+          <h2 id="free-play-title">自由试用<span>任意顺序点击，看看哪些操作会被拒绝</span></h2>
+          <div class="action-label">选词与会话</div>
+          <div class="actions">
+            <button data-action="select" data-term="Idempotency">选中 Idempotency</button>
+            <button data-action="select" data-term="Vector database">换词 Vector database</button>
+            <button data-action="open">点击划词图标</button>
+            <button data-action="outside">点击浮窗外部</button>
+          </div>
+          <div class="action-label">模拟接口返回</div>
+          <div class="actions">
+            <button data-action="chunk">流式输出一段</button>
+            <button data-action="search">模型请求搜索</button>
+            <button data-action="search-ok">搜索返回结果</button>
+            <button data-action="search-empty">搜索返回空结果</button>
+            <button data-action="finish">回答完成</button>
+            <button data-action="stale">迟到的旧请求返回</button>
+          </div>
+          <div class="action-label">制造故障</div>
+          <div class="actions">
+            <button class="danger" data-action="chat-fail">当前聊天接口失败</button>
+            <button class="danger" data-action="search-fail">当前搜索接口失败</button>
+            <button class="danger" data-action="stop">停止当前请求</button>
+          </div>
+          <div class="backups">
+            <label><input id="chat-backup" type="checkbox" checked> 已配置备用聊天模型</label>
+            <label><input id="search-backup" type="checkbox" checked> 已配置备用搜索接口</label>
+          </div>
+        </section>
+        <section class="walkthrough" aria-labelledby="walkthrough-title">
+          <h2 id="walkthrough-title">按场景走一遍</h2>
+          <div class="tabs" id="scenario-tabs" role="tablist" aria-label="引导演示场景"></div>
+          <div id="scenario-panel" role="tabpanel">
+            <p class="walkthrough-description" id="scenario-description"></p>
+            <div class="steps" id="scenario-steps"></div>
+            <div class="walkthrough-footer"><span id="scenario-progress"></span><button id="restart-scenario">重走这个场景</button></div>
+          </div>
+        </section>
+      </div>
+      <aside class="preview-side" aria-label="浮窗交互预览">
+        <div class="preview-heading"><span>浮窗预览</span><span id="preview-caption"></span></div>
+        <div class="closed" id="closed-preview">
+          <div><button class="selection-icon" id="selection-icon" data-action="open" aria-label="打开选中文本的浮窗"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6h11M8.5 3v3m3 0c-.5 4-3.2 7-7.5 8.5m1.5-5c1.4 2 3.4 3.7 6 5M14 20l3.5-9 3.5 9m-6-2.5h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><p id="closed-message">先选中一个名词，再点击划词图标。</p></div>
+        </div>
+        <div class="window" id="preview-window" hidden>
+          <div class="window-head">
+            <span class="brand"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 2 1.8 5.7L19.5 9.5l-5.7 1.8L12 17l-1.8-5.7L4.5 9.5l5.7-1.8L12 2Z" fill="currentColor"/></svg>一划</span>
+            <div class="window-head-actions">
+              <button class="icon-button" id="pin" data-action="pin" aria-label="固定浮窗" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 4h6l-.5 4 3 3v1.5h-4.7L12 20l-.8-7.5H6.5V11l3-3L9 4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></button>
+              <button class="icon-button" data-action="close" aria-label="关闭浮窗"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+            </div>
+          </div>
+          <div class="modes"><button id="translation-mode" data-action="mode" data-mode="translate">翻译</button><button id="explanation-mode" data-action="mode" data-mode="explain">名词解释</button><span class="model-tag" id="model-tag">DeepSeek</span></div>
+          <div class="selected"><small>选中的文本</small><strong id="selected-term"></strong></div>
+          <div class="transcript" id="transcript"></div>
+          <div class="live-status" id="live-status" role="status"></div>
+          <form class="composer" id="composer">
+            <textarea id="followup" aria-label="围绕当前名词继续追问" placeholder="接着问，比如：支付接口怎么做到这一点？" rows="2"></textarea>
+            <div class="composer-actions"><span id="composer-hint">Enter 发送 · Shift + Enter 换行</span><button type="submit" id="send" class="primary">追问</button></div>
+          </form>
+        </div>
+      </aside>
+    </div>
+    <details class="log" open><summary>操作记录：发生了什么，为什么</summary><ol id="event-log"></ol></details>
+  </main>
+
+  <script>
+    // THROWAWAY LOGIC PROTOTYPE. Question: can term-scoped follow-up and
+    // independent chat/search failover preserve understandable session state?
+    // Pure state module: no DOM, clocks, storage, network, or credentials.
+    const ExplanationModel = (() => {
+      const terms = {
+        'Idempotency': {
+          translation: '幂等性',
+          answer: '幂等性：同一个操作执行一次或多次，产生的预期效果相同。\n\n可以把它理解成“重复操作，不重复办事”。它关注结果和副作用，不要求每次返回内容完全一致。\n\n例如，重复提交同一个支付请求时，用相同的幂等键识别这笔交易，避免重复扣款。',
+          url: 'https://developer.mozilla.org/en-US/docs/Glossary/Idempotent',
+          source: 'MDN · Idempotent（示例来源）',
+        },
+        'Vector database': {
+          translation: '向量数据库',
+          answer: '向量数据库：存储向量，并支持按相似程度查找数据的数据库。\n\n文本、图片等内容可以由模型转成向量。查询时寻找距离相近的向量，帮助找到语义相近的材料。\n\n例如，输入“忘了密码怎么办”，找回描述“重设账户密码”的帮助文档。',
+          url: 'https://en.wikipedia.org/wiki/Vector_database',
+          source: 'Vector database（示例来源）',
+        },
+      };
+
+      function initial() {
+        return {
+          mode: 'translate', term: '', open: false, icon: false, pinned: false,
+          session: 0, request: 0, draft: '', turns: [], translation: '', translating: false,
+          chatBackup: true, searchBackup: true, ignored: 0,
+          notice: '可以从下方场景开始，也可以自由点击。', log: [],
+        };
+      }
+
+      function current(state) { return state.turns[state.turns.length - 1]; }
+      function isBusy(state) {
+        if (!state.open) return false;
+        if (state.mode === 'translate') return state.translating;
+        return ['generating', 'searching'].includes(current(state)?.status);
+      }
+      function note(state, message) {
+        state.notice = message;
+        state.log.unshift(message);
+        state.log = state.log.slice(0, 24);
+      }
+      function halt(state) {
+        state.request++;
+        state.translating = false;
+        const turn = current(state);
+        if (turn && ['generating', 'searching'].includes(turn.status)) turn.status = 'stopped';
+      }
+      function beginTurn(state, question) {
+        state.request++;
+        state.turns.push({
+          question, text: '', status: 'generating', chat: 'primary', search: 'none',
+          queries: 0, searchRequests: 0, modelSwitched: false, sources: [],
+          parts: 0, reason: '',
+        });
+      }
+      function close(state) {
+        halt(state);
+        state.open = false; state.icon = false; state.pinned = false;
+        state.session++; state.turns = []; state.translation = ''; state.draft = '';
+      }
+      function sampleAnswer(state, turn) {
+        if (turn.question.startsWith('解释“')) return terms[state.term].answer;
+        if (/支付|订单/.test(turn.question)) {
+          return '以支付接口为例：为同一笔支付生成一个固定的幂等键。\n\n服务端把幂等键与处理结果关联保存。遇到同一个键时，返回已记录的结果，避免重复扣款；并发请求还需要配合原子写入或唯一约束。\n\n幂等键也要校验请求内容，避免同一个键被用于不同订单。';
+        }
+        return `接着你关于“${state.term}”的问题：${turn.question}\n\n理解它时，可以先看它解决什么问题，再看它不能保证什么。\n\n这段是演示回复，用来检查追问能否留在当前会话中；正式版本由所选 DeepSeek 模型回答。`;
+      }
+
+      function reduce(previous, action) {
+        if (action.type === 'reset') return initial();
+        if (action.type === 'stale') return reduce(previous, { type: 'chunk', request: previous.request - 1 });
+        const state = structuredClone(previous);
+        if (action.request !== undefined && action.request !== state.request) {
+          state.ignored++;
+          note(state, '上一代请求迟到：结果已忽略，会话、正文和备用选择均不改变。');
+          return state;
+        }
+        let turn = current(state);
+        switch (action.type) {
+          case 'select':
+            halt(state);
+            state.session++; state.term = action.term; state.open = false; state.icon = true;
+            state.pinned = false; state.turns = []; state.translation = ''; state.draft = '';
+            note(state, `选中 ${action.term}，旧会话已清除，保留上次的${state.mode === 'explain' ? '名词解释' : '翻译'}模式。`);
+            break;
+          case 'open':
+            if (!state.term) { note(state, '请先选中一个名词，当前没有可处理的选区。'); break; }
+            if (state.open) { note(state, '浮窗已经打开，不重复启动请求。'); break; }
+            state.open = true; state.icon = false; state.pinned = state.mode === 'explain';
+            if (state.mode === 'explain') beginTurn(state, `解释“${state.term}”`);
+            else { state.request++; state.translating = true; }
+            note(state, `打开浮窗，${state.pinned ? '解释模式已默认固定' : '翻译模式未固定'}。`);
+            break;
+          case 'mode':
+            if (!state.open) { note(state, '浮窗未打开，先点击划词图标。'); break; }
+            if (state.mode === action.mode) { note(state, '已经是这个模式，不重复请求。'); break; }
+            halt(state); state.mode = action.mode; state.pinned = action.mode === 'explain';
+            if (action.mode === 'explain' && state.turns.length === 0) beginTurn(state, `解释“${state.term}”`);
+            if (action.mode === 'translate' && !state.translation) { state.request++; state.translating = true; }
+            note(state, '模式已切换，进行中的请求已停止，同一选区的已有内容仍保留。');
+            break;
+          case 'followup':
+            if (!state.open || state.mode !== 'explain') { note(state, '追问只在打开的名词解释浮窗中使用。'); break; }
+            if (isBusy(state)) { note(state, '当前回答尚未结束。先停止，或等它完成后再追问。'); break; }
+            if (!state.turns.length || !action.question.trim()) { note(state, '请先获得解释，再输入一个问题。'); break; }
+            beginTurn(state, action.question.trim()); state.draft = '';
+            note(state, `已提交追问；携带当前名词及 ${state.turns.filter(item => item.status === 'complete').length} 轮完整回答。`);
+            break;
+          case 'chunk':
+            if (!state.open) { note(state, '窗口已关闭，当前没有可接收输出的请求。'); break; }
+            if (state.mode === 'translate') {
+              if (!state.translating) { note(state, '当前翻译没有进行中的请求。'); break; }
+              state.translation = terms[state.term].translation;
+              note(state, '翻译收到文字；普通翻译不启用搜索工具。'); break;
+            }
+            if (turn?.status !== 'generating') { note(state, '当前不在生成正文；搜索期间或停止后不会接收新正文。'); break; }
+            turn.parts++;
+            turn.text = sampleAnswer(state, turn).slice(0, turn.parts * 55);
+            note(state, `收到${turn.chat === 'primary' ? '主用' : '备用'}聊天模型的一段文字。`);
+            break;
+          case 'finish':
+            if (!state.open) { note(state, '浮窗未打开，没有可以完成的请求。'); break; }
+            if (state.mode === 'translate') {
+              if (!state.translating) { note(state, '当前翻译没有进行中的请求。'); break; }
+              state.translation = terms[state.term].translation; state.translating = false;
+              note(state, '翻译完成，没有调用搜索。'); break;
+            }
+            if (turn?.status !== 'generating') { note(state, '当前不在生成正文，不能伪装成回答完成。'); break; }
+            turn.text = sampleAnswer(state, turn); turn.status = 'complete';
+            note(state, '回答完成，末尾文字已补齐。可以在浮窗底部继续追问。');
+            break;
+          case 'search':
+            if (!state.open || state.mode !== 'explain' || turn?.status !== 'generating') { note(state, '只有正在生成的名词解释或追问可以提出搜索。'); break; }
+            if (turn.queries >= 2) { note(state, '已到每轮两次查询的上限；模型应使用已有材料完成回答。'); break; }
+            state.request++;
+            turn.queries++; turn.searchRequests++; turn.search = 'primary'; turn.status = 'searching';
+            note(state, '模型提出 web_search，等待主搜索接口；聊天接口保持原样。');
+            break;
+          case 'search-ok':
+          case 'search-empty':
+            if (!state.open || state.mode !== 'explain' || turn?.status !== 'searching') { note(state, '当前没有等待中的搜索，返回不会启动新回答。'); break; }
+            if (action.type === 'search-ok' && turn.sources.length === 0) {
+              turn.sources.push({ title: terms[state.term].source, url: terms[state.term].url });
+            }
+            state.request++; turn.status = 'generating';
+            note(state, action.type === 'search-empty' ? '搜索成功但没有结果：不切备用，不伪造来源，交回模型继续处理。' : '标题、链接和摘要已交回模型。继续原来的聊天接口，不重开会话。');
+            break;
+          case 'search-fail':
+            if (!state.open || state.mode !== 'explain' || turn?.status !== 'searching') { note(state, '没有正在等待的搜索请求，不触发备用切换。'); break; }
+            if (turn.search === 'primary' && state.searchBackup) {
+              state.request++; turn.search = 'backup'; turn.searchRequests++;
+              note(state, '主搜索接口失败，已切换备用搜索；聊天模型没有切换。');
+            } else {
+              turn.status = 'error';
+              turn.reason = turn.search === 'backup' ? '主、备用搜索接口都失败，当前回答已终止。' : '主搜索接口失败，未配置备用搜索，当前回答已终止。';
+              note(state, turn.reason + ' 不降级成未联网解释。');
+            }
+            break;
+          case 'chat-fail':
+            if (!state.open || !isBusy(state)) { note(state, '当前没有进行中的聊天请求，不触发切换。'); break; }
+            if (state.mode === 'translate') { note(state, '本原型只验证解释的双路备用；不改变现有翻译链路。'); break; }
+            if (turn.status === 'searching') { note(state, '此时正在请求搜索接口，请用“当前搜索接口失败”模拟。'); break; }
+            if (turn.chat === 'primary' && state.chatBackup) {
+              turn.chat = 'backup'; turn.modelSwitched = true; turn.text = ''; turn.parts = 0;
+              state.request++;
+              note(state, '主模型失败，已切换备用模型。重新生成本轮正文，保留历史和检索材料，不重做搜索。');
+            } else {
+              turn.status = 'error';
+              turn.reason = turn.chat === 'backup' ? '主、备用聊天接口都失败，当前回答已终止。' : '主聊天接口失败，未配置备用聊天，当前回答已终止。';
+              note(state, turn.reason);
+            }
+            break;
+          case 'stop':
+            if (!isBusy(state)) { note(state, '当前没有进行中的请求；停止不会触发备用。'); break; }
+            halt(state); note(state, '整条请求已停止，保留部分正文；不会继续搜索或自动切备用。');
+            break;
+          case 'pin':
+            if (!state.open) { note(state, '浮窗未打开，无法切换固定状态。'); break; }
+            state.pinned = !state.pinned;
+            note(state, state.pinned ? '已固定：点击外部不会关闭。' : '已取消固定：点击外部会关闭浮窗并清除会话。');
+            break;
+          case 'outside':
+            if (!state.open) { note(state, '浮窗没有打开。'); break; }
+            if (state.pinned) { note(state, '浮窗保持打开：当前已固定，输入和会话都保留。'); break; }
+            close(state); note(state, '未固定的浮窗已关闭，会话和草稿已清除，保留上次模式。');
+            break;
+          case 'close':
+            close(state); note(state, '浮窗已主动关闭，当前请求、会话和草稿均已清除，保留上次模式。');
+            break;
+          case 'backup':
+            state[action.target] = action.enabled;
+            note(state, `${action.target === 'chatBackup' ? '聊天' : '搜索'}备用${action.enabled ? '已配置' : '已移除'}。这是演示开关，不涉及真实 Key。`);
+            break;
+          case 'draft':
+            state.draft = action.value;
+            break;
+        }
+        return state;
+      }
+      return { initial, reduce, current, isBusy };
+    })();
+  </script>
+
+  <script>
+    // Thin throwaway shell. All domain transitions go through ExplanationModel.
+    let state = ExplanationModel.initial();
+    let activeScenario = 0;
+    let scenarioStep = 0;
+    const opening = [
+      ['选中 Idempotency', { type: 'select', term: 'Idempotency' }],
+      ['点击划词图标', { type: 'open' }],
+      ['切换名词解释', { type: 'mode', mode: 'explain' }],
+    ];
+    const scenarios = [
+      {
+        name: '解释与追问',
+        description: '从选词开始，解释后接着追问。留意浮窗默认固定，第二轮携带第一轮的完整上下文。',
+        steps: [...opening, ['输出首段', { type: 'chunk' }], ['完成解释', { type: 'finish' }], ['追问支付接口', { type: 'followup', question: '支付接口怎么实现幂等性？' }], ['输出追问回复', { type: 'chunk' }], ['完成追问', { type: 'finish' }]],
+      },
+      {
+        name: '搜索切备用',
+        description: '主搜索失败，只切备用搜索；聊天仍用主模型。搜索摘要交回模型后，继续生成原来的解释。',
+        steps: [...opening, ['模型提出搜索', { type: 'search' }], ['主搜索接口失败', { type: 'search-fail' }], ['备用搜索返回', { type: 'search-ok' }], ['继续流式解释', { type: 'chunk' }], ['回答完成', { type: 'finish' }]],
+      },
+      {
+        name: '半途换模型',
+        description: '已经查到来源、输出了半段，主聊天突然失败。备用重写本轮正文，检索材料仍在，不拼接两个模型的半成品。',
+        steps: [...opening, ['请求搜索', { type: 'search' }], ['拿到搜索材料', { type: 'search-ok' }], ['主模型输出半段', { type: 'chunk' }], ['主聊天接口失败', { type: 'chat-fail' }], ['备用模型重新输出', { type: 'chunk' }], ['备用回答完成', { type: 'finish' }]],
+      },
+      {
+        name: '没有备用',
+        description: '移除备用搜索，再让主搜索失败。应当明确报错，不继续生成未联网解释，不拿备用聊天模型冒充备用搜索。',
+        steps: [...opening, ['移除备用搜索', { type: 'backup', target: 'searchBackup', enabled: false }], ['模型提出搜索', { type: 'search' }], ['搜索失败，直接报错', { type: 'search-fail' }]],
+      },
+      {
+        name: '备用也失败',
+        description: '先让搜索切到备用并成功，再让主、备用聊天都失败。看看两条链是否独立，以及第二次聊天失败后会不会继续盲目重试。',
+        steps: [...opening, ['模型请求搜索', { type: 'search' }], ['主搜索失败', { type: 'search-fail' }], ['备用搜索成功', { type: 'search-ok' }], ['主模型输出一段', { type: 'chunk' }], ['主聊天失败', { type: 'chat-fail' }], ['备用聊天也失败', { type: 'chat-fail' }]],
+      },
+      {
+        name: '停止与换词',
+        description: '搜索中点停止，迟到结果不能复活会话。随后换词，清除旧内容、保留名词解释模式；点击外部也不能关掉固定浮窗。',
+        steps: [...opening, ['模型提出搜索', { type: 'search' }], ['用户停止', { type: 'stop' }], ['旧请求迟到', { type: 'stale' }], ['换一个名词', { type: 'select', term: 'Vector database' }], ['再次点击图标', { type: 'open' }], ['点击浮窗外部', { type: 'outside' }]],
+      },
+    ];
+    const $ = id => document.getElementById(id);
+    const escape = value => String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character]);
+    const phaseLabels = { generating: '生成解释中', searching: '搜索中', complete: '回答完成', stopped: '已停止', error: '请求失败' };
+
+    function dispatch(action) {
+      state = ExplanationModel.reduce(state, action);
+      render();
+    }
+
+    function render() {
+      const turn = ExplanationModel.current(state);
+      const phase = !state.open ? (state.icon ? '等待点击图标' : '浮窗已关闭') : state.mode === 'translate' ? (state.translating ? '翻译中' : '翻译完成') : phaseLabels[turn?.status] || '等待解释';
+      $('phase').textContent = phase;
+      $('phase').dataset.error = String(state.open && state.mode === 'explain' && turn?.status === 'error');
+      const fields = [
+        ['当前模式', state.mode === 'explain' ? '名词解释' : '翻译'],
+        ['当前名词', state.term || '尚未选择'],
+        ['浮窗', state.open ? (state.pinned ? '已打开 · 固定' : '已打开 · 未固定') : '未打开'],
+        ['本轮聊天', turn ? (turn.chat === 'primary' ? 'DeepSeek · 主用' : 'DeepSeek · 备用') : '未开始'],
+        ['本轮搜索', turn?.search === 'primary' ? '主搜索接口' : turn?.search === 'backup' ? '备用搜索接口' : '未使用'],
+        ['本轮查询 / 请求', `${turn?.queries || 0} / 2 次查询 · ${turn?.searchRequests || 0} 次搜索 HTTP`],
+        ['完整上下文', `${state.turns.filter(item => item.status === 'complete').length} 轮完整回答 / ${state.turns.length} 轮总计`],
+        ['来源与旧结果', `${turn?.sources.length || 0} 条来源 · ${state.ignored} 次旧结果已忽略`],
+        ['会话 / 请求代际', `${state.session} / ${state.request}`],
+        ['备用配置', `聊天${state.chatBackup ? '有' : '无'} · 搜索${state.searchBackup ? '有' : '无'}`],
+        ['当前回答', turn ? `${turn.text.length} 字符${turn.modelSwitched ? ' · 备用已重新生成' : ''}` : '暂无正文'],
+        ['追问草稿', state.draft || '空'],
+      ];
+      $('state-grid').innerHTML = fields.map(([label, value]) => `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('');
+      $('notice').textContent = state.notice;
+      $('chat-backup').checked = state.chatBackup;
+      $('search-backup').checked = state.searchBackup;
+      $('preview-window').hidden = !state.open;
+      $('closed-preview').hidden = state.open;
+      $('selection-icon').disabled = !state.term;
+      $('closed-message').textContent = state.icon ? `已选中 ${state.term}，点击图标打开。` : state.term ? '会话已关闭。可重新点图标，或选择另一个名词。' : '先选中一个名词，再点击划词图标。';
+      $('preview-caption').textContent = state.mode === 'explain' ? (state.pinned ? '已固定 · 继续追问' : '名词解释 · 未固定') : '沿用翻译模式';
+      $('selected-term').textContent = state.term;
+      $('pin').setAttribute('aria-pressed', String(state.pinned));
+      $('pin').setAttribute('aria-label', state.pinned ? '取消固定' : '固定浮窗');
+      $('translation-mode').setAttribute('aria-pressed', String(state.mode === 'translate'));
+      $('explanation-mode').setAttribute('aria-pressed', String(state.mode === 'explain'));
+      $('model-tag').textContent = state.mode === 'explain' ? (turn?.chat === 'backup' ? 'DeepSeek · 备用' : 'DeepSeek') : '翻译模型';
+      $('composer').hidden = state.mode !== 'explain';
+      if ($('followup').value !== state.draft) $('followup').value = state.draft;
+      const busy = ExplanationModel.isBusy(state);
+      $('send').textContent = busy ? '停止' : '追问';
+      $('composer-hint').textContent = busy ? '可以先写下一个问题，回答结束后发送' : 'Enter 发送 · Shift + Enter 换行';
+      if (state.mode === 'translate') {
+        $('transcript').innerHTML = `<div class="answer-label">译文 · 目标语言：中文</div><div class="answer">${escape(state.translation || '等待接口返回译文…')}</div>`;
+      } else {
+        $('transcript').innerHTML = state.turns.map((item, index) => {
+          const label = item.status === 'complete' ? '已完成' : phaseLabels[item.status];
+          return `<section class="turn">${index ? `<p class="question">${escape(item.question)}</p>` : ''}<div class="answer-label"><span>${index ? '追问回复' : '名词解释'}</span><span>${escape(label)}</span></div><div class="answer">${escape(item.text || (item.status === 'searching' ? '正在检索相关材料…' : item.status === 'generating' ? '等待模型正文…' : '尚未收到正文'))}</div>${item.sources.length ? `<div class="sources"><small>演示来源，未实际检索</small>${item.sources.map(source => `<a href="${escape(source.url)}" target="_blank" rel="noopener noreferrer">↗ ${escape(source.title)}</a>`).join('')}</div>` : ''}${item.status === 'error' ? `<div class="turn-error" role="alert">${escape(item.reason)}</div>` : ''}${item.status === 'stopped' ? '<div class="turn-note">已停止；以上内容如有输出，均为未完成回答。</div>' : ''}</section>`;
+        }).join('') || '<p class="empty">等待选中文本。</p>';
+      }
+      $('live-status').textContent = state.mode === 'explain' && turn?.status === 'searching' ? (turn.search === 'backup' ? '已切换备用搜索 · 等待结果' : '主搜索接口 · 等待结果') : state.mode === 'explain' && turn?.modelSwitched && turn.status === 'generating' ? '已切换备用模型 · 正在重新生成本轮回答' : phase;
+      $('event-log').innerHTML = state.log.map(message => `<li>${escape(message)}</li>`).join('');
+      renderScenario();
+      if (state.open) $('transcript').scrollTop = $('transcript').scrollHeight;
+    }
+
+    function renderScenario() {
+      const scenario = scenarios[activeScenario];
+      $('scenario-tabs').innerHTML = scenarios.map((item, index) => `<button id="scenario-tab-${index}" role="tab" aria-selected="${index === activeScenario}" aria-controls="scenario-panel" data-scenario="${index}">${item.name}</button>`).join('');
+      $('scenario-panel').setAttribute('aria-labelledby', `scenario-tab-${activeScenario}`);
+      $('scenario-description').textContent = scenario.description;
+      $('scenario-steps').innerHTML = scenario.steps.map(([label], index) => `<button data-step="${index}" ${index !== scenarioStep ? 'disabled' : ''} class="${index === scenarioStep ? 'current' : ''}"><span class="step-mark">${index < scenarioStep ? '✓' : index + 1}</span>${escape(label)}</button>`).join('');
+      $('scenario-progress').textContent = scenarioStep === scenario.steps.length ? '场景走完。可以继续自由试用，或切换场景。' : `按顺序点击：${scenarioStep + 1} / ${scenario.steps.length}`;
+    }
+
+    function startScenario(index) {
+      activeScenario = index; scenarioStep = 0;
+      state = ExplanationModel.initial();
+      state.notice = '场景已重置，从第一个步骤开始。自由操作随时可用。';
+      render();
+    }
+
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.dataset.scenario !== undefined) { startScenario(Number(button.dataset.scenario)); return; }
+      if (button.dataset.step !== undefined) {
+        const step = Number(button.dataset.step);
+        if (step !== scenarioStep) return;
+        const action = scenarios[activeScenario].steps[step][1];
+        scenarioStep++; dispatch(action); return;
+      }
+      if (button.dataset.action) dispatch({ type: button.dataset.action, term: button.dataset.term, mode: button.dataset.mode });
+    });
+    $('restart-scenario').addEventListener('click', () => startScenario(activeScenario));
+    $('chat-backup').addEventListener('change', event => dispatch({ type: 'backup', target: 'chatBackup', enabled: event.target.checked }));
+    $('search-backup').addEventListener('change', event => dispatch({ type: 'backup', target: 'searchBackup', enabled: event.target.checked }));
+    $('followup').addEventListener('input', event => {
+      state = ExplanationModel.reduce(state, { type: 'draft', value: event.target.value });
+      // Keep the focused textarea and caret intact; only the state panel changes.
+      const draft = $('state-grid').lastElementChild.querySelector('dd');
+      draft.textContent = state.draft || '空';
+    });
+    function submitFollowup() {
+      if (ExplanationModel.isBusy(state)) { dispatch({ type: 'stop' }); return; }
+      dispatch({ type: 'followup', question: state.draft });
+      $('followup').focus();
+    }
+    $('composer').addEventListener('submit', event => { event.preventDefault(); submitFollowup(); });
+    $('followup').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        if (!ExplanationModel.isBusy(state)) submitFollowup();
+      }
+    });
+    render();
+  </script>
+</body>
+</html>
