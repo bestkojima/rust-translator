@@ -3,17 +3,27 @@ use serde_json::Value;
 // SSE is line-based, not HTTP-chunk based: UTF-8 characters, CRLF and even
 // the blank line ending an event may be split over arbitrary network reads.
 #[derive(Default)]
-struct SseDecoder {
+pub(crate) struct SseDecoder {
     bytes: Vec<u8>,
     data: Vec<String>,
     event: String,
     first_line: bool,
+    max_event_bytes: Option<usize>,
+    event_bytes: usize,
 }
 
 impl SseDecoder {
-    fn new() -> Self { Self { first_line: true, ..Self::default() } }
+    pub(crate) fn new() -> Self { Self { first_line: true, ..Self::default() } }
 
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    pub(crate) fn bounded(max_event_bytes: usize) -> Self {
+        Self { max_event_bytes: Some(max_event_bytes), ..Self::new() }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<Vec<(String, String)>, String> {
+        if self.bytes.last() == Some(&b'\r') { self.push(b"\n") } else { Ok(Vec::new()) }
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         self.bytes.extend_from_slice(bytes);
         let mut events = Vec::new();
         loop {
@@ -21,10 +31,13 @@ impl SseDecoder {
             // A trailing CR might be the first half of CRLF in the next read.
             if self.bytes[end] == b'\r' && end + 1 == self.bytes.len() { break; }
             let separator = if self.bytes[end] == b'\r' && self.bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
+            self.event_bytes += end + separator;
+            if self.max_event_bytes.is_some_and(|limit| self.event_bytes > limit) { return Err("解释流式事件过大".into()); }
             let line = self.bytes.drain(..end + separator).collect::<Vec<_>>();
             let mut line = std::str::from_utf8(&line[..end]).map_err(|_| "流式响应包含无效 UTF-8")?;
             if self.first_line { line = line.strip_prefix('\u{feff}').unwrap_or(line); self.first_line = false; }
             if line.is_empty() {
+                self.event_bytes = 0;
                 if !self.data.is_empty() { events.push((std::mem::take(&mut self.event), self.data.join("\n"))); self.data.clear(); }
                 else { self.event.clear(); }
             } else if !line.starts_with(':') {
@@ -33,6 +46,7 @@ impl SseDecoder {
                 match field { "event" => self.event = value.to_owned(), "data" => self.data.push(value.to_owned()), _ => {} }
             }
         }
+        if self.max_event_bytes.is_some_and(|limit| self.event_bytes + self.bytes.len() > limit) { return Err("解释流式事件过大".into()); }
         if self.bytes.len() > 1024 * 1024 { return Err("流式响应数据过大".into()); }
         Ok(events)
     }

@@ -3,6 +3,7 @@
 mod autostart;
 mod capture;
 mod gateway;
+mod explanation;
 mod overlay_lifecycle;
 mod streaming;
 
@@ -445,6 +446,62 @@ fn valid_stream_generation(requested: Option<u64>, current: Option<u64>) -> bool
     requested.is_none() || requested == current
 }
 
+fn explanation_window_epoch(window: &tauri::WebviewWindow, state: &AppState) -> Result<(u64, u64), String> {
+    match window.label() {
+        "main" if state.main_closing.load(Ordering::SeqCst) => Err("窗口正在关闭".into()),
+        "main" => Ok((state.main_generation.load(Ordering::SeqCst), 0)),
+        "translation" => {
+            let lifecycle = state.translation.lock().map_err(|_| "读取解释窗口失败")?;
+            Ok((lifecycle.generation, lifecycle.sequence))
+        }
+        _ => Err("该窗口无权请求名词解释".into()),
+    }
+}
+
+#[tauri::command]
+async fn explain_stream(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    term: String,
+    question: String,
+    history: Vec<explanation::ExplainHistoryTurn>,
+    request_id: String,
+    window_generation: Option<u64>,
+    target_language: Option<String>,
+) -> Result<explanation::ExplainResult, String> {
+    let registry_key = stream_key(&window, &request_id)?;
+    let (receiver, epoch) = {
+        let mut registry = state.streams.lock().map_err(|_| "启动解释失败")?;
+        let epoch = explanation_window_epoch(&window, &state)?;
+        if !valid_stream_generation(window_generation, Some(epoch.0)) { return Err("窗口已关闭".into()); }
+        (registry.register(registry_key.clone())?, epoch)
+    };
+    let result = async {
+        let target_language = match target_language {
+            Some(language) => language,
+            None => state.settings.lock().map_err(|_| "读取设置失败")?.target_language.clone(),
+        };
+        let config = state.gateways.config()?;
+        let routes = explanation::ExplainRoutes {
+            chat_primary: config.chat_primary.as_ref().ok_or_else(|| "请先配置解释主模型".to_string())
+                .and_then(|route| state.gateways.resolve_route(route)),
+            chat_backup: config.chat_backup.as_ref().map(|route| state.gateways.resolve_route(route)),
+            search_primary: config.search_primary.as_ref().ok_or_else(|| "请先配置搜索主接口".to_string())
+                .and_then(|route| state.gateways.resolve_route(route)),
+            search_backup: config.search_backup.as_ref().map(|route| state.gateways.resolve_route(route)),
+        };
+        let input = explanation::ExplainInput { term, question, history, target_language };
+        let result = explanation::explain(&state.stream_client, routes, input, &request_id, receiver, |event| {
+            if explanation_window_epoch(&window, &state)? != epoch { return Err("窗口或选区已更新，解释已取消".into()); }
+            window.emit("explanation-event", event).map_err(|_| "无法显示解释内容".to_string())
+        }).await?;
+        if explanation_window_epoch(&window, &state)? != epoch { return Err("窗口或选区已更新，解释已取消".into()); }
+        Ok(result)
+    }.await;
+    if let Ok(mut registry) = state.streams.lock() { registry.active.remove(&registry_key); }
+    result
+}
+
 fn validate_expected_provider(expected: Option<&str>, actual: &str) -> Result<(), String> {
     if expected.is_some_and(|provider| provider != actual) { return Err("翻译服务已切换，请重试".into()); }
     Ok(())
@@ -845,6 +902,12 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("无法打开浏览器：{e}"))
 }
 
+#[tauri::command]
+fn open_source(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = explanation::source_url(&url)?;
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| "无法打开来源，请检查默认浏览器".to_string())
+}
+
 // Tauri queues native destruction; do not reuse a label until it has left the manager.
 async fn wait_until_closed(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
     for _ in 0..150 {
@@ -1120,6 +1183,31 @@ async fn set_translation_pinned(window: tauri::WebviewWindow, state: State<'_, A
     state.translation.lock().map_err(|_| "切换固定状态失败")?.set_pinned(generation, pinned)
 }
 
+#[tauri::command]
+async fn set_translation_layout(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    generation: u64,
+    mode: gateway::Mode,
+) -> Result<(), String> {
+    if window.label() != "translation" { return Err("该窗口无权调整译文浮窗布局".into()); }
+    let _guard = state.window_operations.lock().await;
+    if state.translation.lock().map_err(|_| "调整浮窗布局失败")?.generation != generation {
+        return Err("译文浮窗已关闭".into());
+    }
+    let monitor = window.current_monitor().map_err(|_| "无法读取当前屏幕")?.ok_or("无法读取当前屏幕")?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let desired_height: f64 = match mode { gateway::Mode::Translate => 350.0, gateway::Mode::Explain => 560.0 };
+    let width = 420.0_f64.min((area.size.width as f64 / scale).floor()).max(1.0) as i32;
+    let height = desired_height.min((area.size.height as f64 / scale).floor()).max(1.0) as i32;
+    let position = window.outer_position().map_err(|_| "无法读取浮窗位置")?;
+    let (x, y) = clamp_to_work_area((position.x, position.y), (width, height),
+        (area.position.x, area.position.y), (area.size.width, area.size.height), scale);
+    window.set_size(tauri::LogicalSize::new(width as f64, height as f64)).map_err(|_| "调整浮窗尺寸失败")?;
+    window.set_position(Position::Physical(PhysicalPosition::new(x, y))).map_err(|_| "调整浮窗位置失败".to_string())
+}
+
 fn schedule_focus_dismissal(handle: tauri::AppHandle, generation: u64, epoch: u64) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(180)).await;
@@ -1177,6 +1265,7 @@ async fn open_translation(app: tauri::AppHandle) -> Result<(), String> {
     let text = state.pending.lock().map_err(|_| "读取选区失败")?.clone();
     if text.trim().is_empty() { return Err("没有获取到选中文字，请重新选择。".into()); }
     let existing = app.get_webview_window("translation");
+    cancel_window_streams(&state, "translation");
     let (generation, immediate) = {
         let mut lifecycle = state.translation.lock().map_err(|_| "打开译文浮窗失败")?;
         let generation = if existing.is_none() { lifecycle.begin() } else { lifecycle.generation };
@@ -1493,7 +1582,7 @@ fn main() {
                 _ => { let _ = window.hide(); },
             }
         } })
-        .invoke_handler(tauri::generate_handler![get_gateway_config, save_gateway_config, set_gateway_key, clear_gateway_key, fetch_gateway_models, set_preferred_mode, overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, translation_auto_close_available, open_translation, translation_ready])
+        .invoke_handler(tauri::generate_handler![get_gateway_config, save_gateway_config, set_gateway_key, clear_gateway_key, fetch_gateway_models, set_preferred_mode, overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, explain_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, open_source, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, set_translation_layout, translation_auto_close_available, open_translation, translation_ready])
         .run(context)
         .expect("启动一划失败");
 }
