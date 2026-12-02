@@ -1,4 +1,5 @@
 import './style.css';
+import { GatewaySettings, emptyGatewayConfig } from './gateway-settings';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { escapeLanguageMenu, languageChanged, moveLanguageOption, toggleLanguageMenu, type LanguageMenu } from './language-menu';
@@ -8,7 +9,7 @@ type Provider = 'mymemory' | 'siliconflow' | 'aliyun' | 'deepseek' | 'openrouter
 type Settings = { enabled: boolean; excluded_apps: string[]; has_key: boolean; provider: Provider; model: string; view_model: string; source_language: string; target_language: string; capture_error?: string | null; credential_error?: string | null };
 type FreeModel = { id: string; name: string };
 type SelectionEvent = { text?: string; sequence?: number };
-type MainSnapshot = { page: Page; detailProvider: Provider | null; manualDraft: string; manualResult: string; manualStatus: string; workspaceId: string; freeModels: FreeModel[]; modelsLoaded: boolean; availableModels: Partial<Record<Provider, FreeModel[]>>; fields: Record<string, { value: string; checked?: boolean }>; scrollY: number };
+type MainSnapshot = { gatewayPageOpen?: boolean; gatewayConnectionId?: string | null; page: Page; detailProvider: Provider | null; manualDraft: string; manualResult: string; manualStatus: string; workspaceId: string; freeModels: FreeModel[]; modelsLoaded: boolean; availableModels: Partial<Record<Provider, FreeModel[]>>; fields: Record<string, { value: string; checked?: boolean }>; scrollY: number };
 type StreamChunk = { request_id: string; delta: string };
 type StreamRequest = { id: string; cancelled: boolean; started: boolean; unlisten?: () => void; finishChunks?: () => void };
 type TranslationLanguages = { sourceLanguage: string; targetLanguage: string; expectedProvider: Provider };
@@ -68,6 +69,10 @@ const cloudProviders: Record<CloudProvider, ProviderInfo> = {
 };
 let settings: Settings = { enabled: true, excluded_apps: [], has_key: false, provider: 'siliconflow', model: 'tencent/Hunyuan-MT-7B', view_model: 'tencent/Hunyuan-MT-7B', source_language: 'en', target_language: 'zh' };
 let page: Page = 'translate';
+let gatewayPageOpen = false;
+const gatewaySettings = new GatewaySettings(call, () => {
+  if (page === 'providers' && gatewayPageOpen) renderAtCurrentScroll();
+}, notify);
 let autostartStatus: AutostartStatus = 'disabled';
 let autostartBusy = true;
 let autostartInFlight = false;
@@ -112,6 +117,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri) return invoke<T>(command, args);
   // The browser preview is deliberately read-only: it never pretends to call a translation service.
+  if (command === 'get_gateway_config') return emptyGatewayConfig() as T;
   if (command === 'get_settings') return { enabled: true, excluded_apps: [], has_key: false, provider: 'siliconflow', model: 'tencent/Hunyuan-MT-7B', view_model: args?.provider === 'siliconflow' || !args?.provider ? 'tencent/Hunyuan-MT-7B' : '', source_language: 'en', target_language: 'zh' } as T;
   if (command === 'open_url') { window.open(String(args?.url), '_blank', 'noopener,noreferrer'); return undefined as T; }
   throw new Error('浏览器预览模式：请在桌面应用中使用此功能');
@@ -149,14 +155,15 @@ function stopManual() {
 }
 
 // Only in-process Rust memory retains these unsaved fields while the main webview
-// is closed; they are never written to disk. This includes an unsaved API key.
+// is closed; they are never written to disk. Existing provider drafts may include
+// an unsaved API key; gateway keys are excluded.
 function snapshotMain(): MainSnapshot {
   const fields: MainSnapshot['fields'] = {};
   document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input[id], textarea[id], select[id]').forEach(element => {
-    if (element.id === 'autostart') return;
+    if (element.id === 'autostart' || element.id === 'gateway-api-key') return;
     fields[element.id] = { value: element.value, ...(element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio') ? { checked: element.checked } : {}) };
   });
-  return { page, detailProvider, manualDraft, manualResult, manualStatus, workspaceId, freeModels, modelsLoaded, availableModels, fields, scrollY: window.scrollY };
+  return { gatewayPageOpen, gatewayConnectionId: gatewaySettings.selectedConnectionId, page, detailProvider, manualDraft, manualResult, manualStatus, workspaceId, freeModels, modelsLoaded, availableModels, fields, scrollY: window.scrollY };
 }
 let mainClosePending = false;
 async function closeMainWithDraft(closeId: number) {
@@ -172,13 +179,15 @@ async function restoreMain(snapshot: MainSnapshot | null) {
   workspaceId = snapshot.workspaceId || ''; freeModels = snapshot.freeModels || []; modelsLoaded = !!snapshot.modelsLoaded;
   Object.assign(availableModels, snapshot.availableModels || {});
   page = snapshot.page;
-  if (page === 'providers' && snapshot.detailProvider) await openProvider(snapshot.detailProvider);
+  if (page === 'providers' && snapshot.gatewayPageOpen) await openGatewaySettings(snapshot.gatewayConnectionId);
+  else if (page === 'providers' && snapshot.detailProvider) await openProvider(snapshot.detailProvider);
   else renderMain();
   for (const [id, field] of Object.entries(snapshot.fields || {})) {
-    if (id === 'autostart') continue;
+    if (id === 'autostart' || id === 'gateway-api-key') continue;
     const element = document.getElementById(id);
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
       element.value = field.value;
+      if (gatewayPageOpen) gatewaySettings.input(element);
       if (element instanceof HTMLInputElement && field.checked !== undefined) element.checked = field.checked;
     }
   }
@@ -245,6 +254,7 @@ function mainPage() {
   <section class="manual"><div><span class="section-kicker">PASTE & TRANSLATE</span><h2>手动翻译</h2><p>遇到无法划词的应用，可以在这里粘贴文字。</p></div><label class="sr-only" for="manual-text">输入需要翻译的文字</label><textarea id="manual-text" rows="3" placeholder="在这里粘贴或输入文字…">${escapeHtml(manualDraft)}</textarea><div class="manual-actions"><span>内容仅在点击翻译后发送</span><button class="button primary" data-action="${manualWorking ? 'manual-stop' : 'manual-translate'}">${manualWorking ? '停止翻译' : `翻译文字 ${icons.arrow}`}</button></div><div id="manual-result" class="manual-result" ${manualResult || manualWorking ? '' : 'hidden'}>${escapeHtml(manualResult || (manualWorking ? '正在翻译…' : ''))}</div><p id="manual-status" class="error small" role="status" ${manualStatus ? '' : 'hidden'}>${escapeHtml(manualStatus)}</p></section>`;
 }
 function providersPage() {
+  if (gatewayPageOpen) return gatewaySettings.render();
   if (detailProvider) {
     const active = settings.provider === detailProvider;
     const content = detailLoading ? '<div class="provider-card provider-loading">正在读取服务配置…</div>'
@@ -254,6 +264,7 @@ function providersPage() {
   }
   const cards = (Object.keys(cloudProviders) as CloudProvider[]).map(provider => providerRow(provider));
   cards.push(providerRow('mymemory'));
+  cards.unshift(`<button class="provider-list-row" data-action="gateway-open"><span class="provider-icon provider-avatar-gateway">${icons.services}</span><span class="provider-list-copy"><strong>自定义网关</strong><span>名词解释 · 聊天与搜索主备路由</span></span><span class="provider-list-open">查看配置 ${icons.arrow}</span></button>`);
   return `<div class="page-head"><div><div class="eyebrow">MODEL PROVIDERS</div><h1>模型<span>接口。</span></h1><p class="lead">选择服务查看配置，按需切换当前翻译服务。</p></div><button class="text-link provider-discover" data-page="discover">寻找免费接口 ${icons.arrow}</button></div><div class="provider-list-heading"><span>服务商</span><span>当前：${escapeHtml(providerName(settings.provider))}</span></div><section class="provider-list" aria-label="模型接口服务商">${cards.join('')}</section>`;
 }
 function providerRow(provider: Provider) {
@@ -319,7 +330,16 @@ async function changeAutostart(enabled: boolean) {
   autostartInFlight = false; autostartBusy = false; updateAutostartView();
   if (autostartRefreshPending) { autostartRefreshPending = false; void refreshAutostart(); }
 }
-function go(next: Page) { page = next; detailGeneration++; detailProvider = null; detailSettings = null; detailLoading = false; detailError = ''; renderMain(); if (next === 'settings') void refreshAutostart(); window.scrollTo(0, 0); }
+function go(next: Page) { gatewayPageOpen = false; page = next; detailGeneration++; detailProvider = null; detailSettings = null; detailLoading = false; detailError = ''; renderMain(); if (next === 'settings') void refreshAutostart(); window.scrollTo(0, 0); }
+async function openGatewaySettings(selectedId?: string | null) {
+  gatewayPageOpen = true;
+  page = 'providers';
+  detailGeneration++;
+  detailProvider = null;
+  detailSettings = null;
+  await gatewaySettings.open(selectedId);
+  window.scrollTo(0, 0);
+}
 async function openProvider(provider: Provider) {
   const generation = ++detailGeneration;
   detailProvider = provider; detailSettings = null; detailError = ''; detailLoading = true;
@@ -441,6 +461,8 @@ async function handleMainClick(event: Event) {
   const target = button.dataset.page as Page | undefined;
   if (target) { go(target); return; }
   try {
+    if (button.dataset.action === 'gateway-open') { await openGatewaySettings(); return; }
+    if (button.dataset.action?.startsWith('gateway-')) { await gatewaySettings.action(button.dataset.action, button); return; }
     const provider = button.dataset.provider as Provider | undefined;
     if (provider) { await openProvider(provider); return; }
     if (button.dataset.url) { await call('open_url', { url: button.dataset.url }); return; }
@@ -651,10 +673,10 @@ async function bootstrap() {
   }
   try { settings = await call<Settings>('get_settings'); } catch (error) { loadError = `无法读取应用状态：${errorMessage(error)}`; }
   await restoreMain(snapshot); if (page === 'settings') void refreshAutostart();
-  app.addEventListener('change', event => { const input = event.target as HTMLInputElement; if (input.id === 'autostart' && !autostartBusy) void changeAutostart(input.checked); });
+  app.addEventListener('change', event => { const input = event.target as HTMLInputElement; if (gatewayPageOpen) gatewaySettings.input(input); if (input.id === 'autostart' && !autostartBusy) void changeAutostart(input.checked); });
   app.addEventListener('click', event => { void handleMainClick(event); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { stopManual(); updateManualView(); } });
-  app.addEventListener('input', event => { const target = event.target as HTMLInputElement; if (target.id === 'workspace-id') workspaceId = target.value; if (target.id === 'manual-text') manualDraft = target.value; });
+  app.addEventListener('input', event => { const target = event.target as HTMLInputElement; if (gatewayPageOpen) gatewaySettings.input(target); if (target.id === 'workspace-id') workspaceId = target.value; if (target.id === 'manual-text') manualDraft = target.value; });
   if (isTauri) {
     try { await listen('autostart-changed', () => { if (page === 'settings') void refreshAutostart(); }); }
     catch (error) { notify(`无法同步开机启动状态：${errorMessage(error)}`, 'error'); }

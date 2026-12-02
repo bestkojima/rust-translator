@@ -54,3 +54,183 @@
 .provider-avatar-gemini{background:#6958ad}
 .provider-avatar-anthropic{background:#9a6453}
 .provider-avatar-mymemory{background:#9c6a22}
+
+/* Gateway settings reuse the provider page's quiet, task-first hierarchy. */
+.gateway-form {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.gateway-section {
+  margin-top: 24px;
+  padding: 24px;
+  border: 1px solid #e3eae1;
+  border-radius: 16px;
+  background: #fff;
+}
+.gateway-section-heading,
+.gateway-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.gateway-section-heading h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.gateway-connections {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+.gateway-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  padding: 14px 16px;
+  border: 1px solid #e3eae1;
+  border-radius: 10px;
+  background: #fff;
+  color: #355a41;
+  text-align: left;
+  cursor: pointer;
+}
+.gateway-connection.selected {
+  border-color: #79b991;
+  background: #f1f8f2;
+}
+.gateway-connection strong {
+  grid-column: 1;
+  font-size: 15px;
+}
+.gateway-connection span {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+  color: #65786b;
+  font-size: 13px;
+}
+.gateway-connection small {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+  font-size: 12px;
+}
+.gateway-editor {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid #edf0e9;
+}
+.gateway-editor h3 {
+  margin: 0 0 16px;
+  font-size: 16px;
+}
+.gateway-editor > input,
+.gateway-route input,
+.gateway-route select {
+  width: 100%;
+  min-width: 0;
+}
+.gateway-editor > .input-label,
+.gateway-route .input-label {
+  display: block;
+  margin: 16px 0 7px;
+}
+.gateway-actions {
+  justify-content: flex-start;
+  margin-top: 18px;
+}
+.gateway-delete {
+  color: #a04b40;
+}
+.gateway-credentials {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid #edf0e9;
+}
+.gateway-route-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 32px;
+  margin: 24px 0;
+}
+.gateway-route-title {
+  margin: 0;
+  color: #355a41;
+  font-size: 17px;
+}
+.gateway-route {
+  margin-top: 20px;
+}
+.gateway-route h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.gateway-status {
+  min-height: 24px;
+  margin: 18px 0;
+  color: #355a41;
+  overflow-wrap: anywhere;
+}
+.gateway-connection:focus-visible {
+  outline: 2px solid #79b991;
+  outline-offset: 2px;
+}
+.gateway-form:disabled {
+  opacity: .7;
+}
+@media (max-width: 680px) {
+  .gateway-section {
+    padding: 18px;
+  }
+  .gateway-route-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .gateway-credentials .key-row {
+    flex-wrap: wrap;
+  }
+  .gateway-credentials .key-input-wrap {
+    flex-basis: 100%;
+  }
+}
+.gateway-editor > input,
+.gateway-route input,
+.gateway-route select {
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid #e3e8df;
+  border-radius: 8px;
+  background: #fafbf8;
+  color: #33483b;
+  font-size: 14px;
+}
+.gateway-form .input-label,
+.gateway-form .small {
+  font-size: 13px;
+}
+.gateway-form .muted {
+  color: #65786b;
+  line-height: 1.6;
+}
+.gateway-route input:disabled {
+  background: #f1f2ee;
+  opacity: .6;
+}
+.gateway-credentials .key-input-wrap input {
+  padding-right: 13px;
+}
+.provider-avatar-gateway {
+  background: #50786b;
+}
+.provider-avatar-gateway svg {
+  width: 23px;
+  height: 23px;
+}
+.gateway-status:empty {
+  display: none;
+}
+.gateway-form input::placeholder {
+  color: #6d7f72;
+}
