@@ -30,5 +30,11 @@ export function createChunkBatcher(
       closed = true;
       flush();
     },
+    discard() {
+      closed = true;
+      cancelTimer?.();
+      cancelTimer = undefined;
+      pending = '';
+    },
   };
 }
