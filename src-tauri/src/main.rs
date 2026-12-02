@@ -110,7 +110,7 @@ impl StreamRegistry {
 struct TranslationChunk { request_id: String, delta: String }
 
 #[derive(Default)]
-struct TranslationLifecycle { generation: u64, sequence: u64, ready: bool, pending: Option<(u64, String)>, pinned: bool, activated: bool, focus_epoch: u64, native_handle: Option<usize> }
+struct TranslationLifecycle { generation: u64, sequence: u64, ready: bool, pending: Option<(u64, String)>, mode: gateway::Mode, pinned: bool, activated: bool, focus_epoch: u64, native_handle: Option<usize> }
 impl TranslationLifecycle {
     fn begin(&mut self) -> u64 { self.generation = self.generation.wrapping_add(1).max(1); self.ready = false; self.pending = None; self.pinned = false; self.activated = false; self.native_handle = None; self.focus_epoch = self.focus_epoch.wrapping_add(1); self.generation }
     fn queue(&mut self, text: String) -> Option<(u64, String)> { self.focus_epoch = self.focus_epoch.wrapping_add(1); self.sequence = self.sequence.wrapping_add(1).max(1); let selection = (self.sequence, text); if self.ready { Some(selection) } else { self.pending = Some(selection); None } }
@@ -1192,20 +1192,40 @@ async fn set_translation_layout(
 ) -> Result<(), String> {
     if window.label() != "translation" { return Err("该窗口无权调整译文浮窗布局".into()); }
     let _guard = state.window_operations.lock().await;
-    if state.translation.lock().map_err(|_| "调整浮窗布局失败")?.generation != generation {
-        return Err("译文浮窗已关闭".into());
+    {
+        let mut lifecycle = state.translation.lock().map_err(|_| "调整浮窗布局失败")?;
+        if lifecycle.generation != generation { return Err("译文浮窗已关闭".into()); }
+        lifecycle.mode = mode;
     }
     let monitor = window.current_monitor().map_err(|_| "无法读取当前屏幕")?.ok_or("无法读取当前屏幕")?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let desired_height: f64 = match mode { gateway::Mode::Translate => 350.0, gateway::Mode::Explain => 560.0 };
-    let width = 420.0_f64.min((area.size.width as f64 / scale).floor()).max(1.0) as i32;
-    let height = desired_height.min((area.size.height as f64 / scale).floor()).max(1.0) as i32;
     let position = window.outer_position().map_err(|_| "无法读取浮窗位置")?;
-    let (x, y) = clamp_to_work_area((position.x, position.y), (width, height),
-        (area.position.x, area.position.y), (area.size.width, area.size.height), scale);
-    window.set_size(tauri::LogicalSize::new(width as f64, height as f64)).map_err(|_| "调整浮窗尺寸失败")?;
-    window.set_position(Position::Physical(PhysicalPosition::new(x, y))).map_err(|_| "调整浮窗位置失败".to_string())
+    apply_translation_layout(&window, mode, (position.x, position.y), area, scale)
+}
+
+fn apply_translation_layout(
+    window: &tauri::WebviewWindow,
+    mode: gateway::Mode,
+    target: (i32, i32),
+    area: &tauri::PhysicalRect<i32, u32>,
+    scale: f64,
+) -> Result<(), String> {
+    let layout = translation_layout(
+        mode,
+        target,
+        (area.position.x, area.position.y),
+        (area.size.width, area.size.height),
+        scale,
+    );
+    window.set_position(Position::Physical(PhysicalPosition::new(layout.position.0, layout.position.1)))
+        .map_err(|_| "调整浮窗位置失败")?;
+    // Use destination physical pixels so a reused window never sizes against its old display's DPI.
+    let physical_size = tauri::PhysicalSize::new(
+        (layout.logical_size.0 as f64 * scale).ceil() as u32,
+        (layout.logical_size.1 as f64 * scale).ceil() as u32,
+    );
+    window.set_size(physical_size).map_err(|_| "调整浮窗尺寸失败".to_string())
 }
 
 fn schedule_focus_dismissal(handle: tauri::AppHandle, generation: u64, epoch: u64) {
@@ -1266,10 +1286,20 @@ async fn open_translation(app: tauri::AppHandle) -> Result<(), String> {
     if text.trim().is_empty() { return Err("没有获取到选中文字，请重新选择。".into()); }
     let existing = app.get_webview_window("translation");
     cancel_window_streams(&state, "translation");
-    let (generation, immediate) = {
+    let (generation, mode, immediate) = {
         let mut lifecycle = state.translation.lock().map_err(|_| "打开译文浮窗失败")?;
-        let generation = if existing.is_none() { lifecycle.begin() } else { lifecycle.generation };
-        (generation, lifecycle.queue(text))
+        let generation = if existing.is_none() {
+            let generation = lifecycle.begin();
+            lifecycle.mode = match state.gateways.config() {
+                Ok(config) => config.mode,
+                Err(error) => {
+                    eprintln!("无法读取上次模式：{error}");
+                    gateway::Mode::Translate
+                }
+            };
+            generation
+        } else { lifecycle.generation };
+        (generation, lifecycle.mode, lifecycle.queue(text))
     };
     let window = match existing {
         Some(window) => window,
@@ -1286,8 +1316,9 @@ async fn open_translation(app: tauri::AppHandle) -> Result<(), String> {
         let mut lifecycle = state.translation.lock().map_err(|_| "打开译文浮窗失败")?;
         if lifecycle.generation == generation { lifecycle.native_handle = Some(hwnd.0 as usize); }
     }
-    let (x, y) = clamp_position(&window, (position.x, position.y), (position.x, position.y), (420, 350));
-    window.set_position(Position::Physical(PhysicalPosition::new(x, y))).map_err(|e| e.to_string())?;
+    let anchor = (position.x, position.y);
+    let monitor = monitor_at_anchor(&window, anchor)?;
+    apply_translation_layout(&window, mode, anchor, monitor.work_area(), monitor.scale_factor())?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
     if let Err(error) = hide_overlay_locked(&app, &state) { eprintln!("{error}"); }
@@ -1308,21 +1339,56 @@ fn translation_ready(window: tauri::WebviewWindow, state: State<'_, AppState>, g
 }
 
 fn clamp_position(window: &tauri::WebviewWindow, anchor: (i32, i32), target: (i32, i32), size: (i32, i32)) -> (i32, i32) {
-    if let Ok(monitors) = window.available_monitors() {
-        if let Some(m) = monitors.iter().find(|m| { let p = m.position(); let s = m.size(); contains_point((p.x, p.y), (s.width, s.height), anchor) }) {
-            // Window sizes are logical pixels; captured mouse and work-area coordinates
-            // are physical pixels. Scale for the destination display, not the display
-            // on which this hidden window happened to be created.
-            let area = m.work_area();
-            let p = area.position; let s = area.size;
-            return clamp_to_work_area(target, size, (p.x, p.y), (s.width, s.height), m.scale_factor());
-        }
+    if let Ok(monitor) = monitor_at_anchor(window, anchor) {
+        // Window sizes are logical pixels; captured mouse and work-area coordinates
+        // are physical pixels. Scale for the destination display, not the display
+        // on which this hidden window happened to be created.
+        let area = monitor.work_area();
+        let position = area.position;
+        let work_size = area.size;
+        return clamp_to_work_area(target, size, (position.x, position.y),
+            (work_size.width, work_size.height), monitor.scale_factor());
     }
     target
 }
 
+fn monitor_at_anchor(window: &tauri::WebviewWindow, anchor: (i32, i32)) -> Result<tauri::Monitor, String> {
+    let monitors = window.available_monitors().map_err(|_| "无法读取当前屏幕")?;
+    monitors.into_iter().find(|monitor| {
+        let position = monitor.position();
+        let size = monitor.size();
+        contains_point((position.x, position.y), (size.width, size.height), anchor)
+    }).ok_or_else(|| "无法读取当前屏幕".to_string())
+}
+
 fn contains_point(origin: (i32, i32), size: (u32, u32), point: (i32, i32)) -> bool {
     point.0 >= origin.0 && point.0 < origin.0 + size.0 as i32 && point.1 >= origin.1 && point.1 < origin.1 + size.1 as i32
+}
+
+#[derive(Debug, PartialEq)]
+struct TranslationLayout {
+    logical_size: (i32, i32),
+    position: (i32, i32),
+}
+
+fn translation_layout(
+    mode: gateway::Mode,
+    target: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (u32, u32),
+    scale: f64,
+) -> TranslationLayout {
+    let desired_height: f64 = match mode {
+        gateway::Mode::Translate => 350.0,
+        gateway::Mode::Explain => 560.0,
+    };
+    let width = 420.0_f64.min((work_size.0 as f64 / scale).floor()).max(1.0) as i32;
+    let height = desired_height.min((work_size.1 as f64 / scale).floor()).max(1.0) as i32;
+    let logical_size = (width, height);
+    TranslationLayout {
+        logical_size,
+        position: clamp_to_work_area(target, logical_size, work_origin, work_size, scale),
+    }
 }
 
 fn clamp_to_work_area(target: (i32, i32), logical_size: (i32, i32), origin: (i32, i32), size: (u32, u32), scale: f64) -> (i32, i32) {
@@ -1392,7 +1458,35 @@ mod window_lifecycle_tests {
 
 #[cfg(test)]
 mod placement_tests {
-    use super::{clamp_to_work_area, contains_point, OVERLAY_SIZE};
+    use super::{clamp_to_work_area, contains_point, gateway::Mode, translation_layout, TranslationLayout, OVERLAY_SIZE};
+
+    #[test]
+    fn reopened_explanation_keeps_followup_area_above_the_taskbar() {
+        assert_eq!(
+            translation_layout(Mode::Explain, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 560), position: (1500, 480) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Translate, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 350), position: (1500, 690) },
+        );
+    }
+
+    #[test]
+    fn reopened_explanation_recalculates_size_for_destination_dpi_and_work_area() {
+        assert_eq!(
+            translation_layout(Mode::Explain, (-2, 700), (-1280, 0), (1280, 720), 2.0),
+            TranslationLayout { logical_size: (420, 360), position: (-840, 0) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Explain, (590, 440), (0, 0), (600, 450), 1.5),
+            TranslationLayout { logical_size: (400, 300), position: (0, 0) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Explain, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 560), position: (1500, 480) },
+        );
+    }
 
     #[test]
     fn anchor_on_edge_keeps_offset_icon_within_work_area() {
