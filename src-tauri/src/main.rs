@@ -2,6 +2,8 @@
 
 mod autostart;
 mod capture;
+mod gateway;
+mod explanation;
 mod overlay_lifecycle;
 mod streaming;
 
@@ -58,6 +60,7 @@ struct SettingsResponse {
 
 struct AppState {
     settings: Mutex<Settings>,
+    gateways: gateway::GatewayStore,
     pending: Mutex<String>,
     credential_lock: Mutex<()>,
     capture_error: Mutex<Option<String>>,
@@ -107,7 +110,7 @@ impl StreamRegistry {
 struct TranslationChunk { request_id: String, delta: String }
 
 #[derive(Default)]
-struct TranslationLifecycle { generation: u64, sequence: u64, ready: bool, pending: Option<(u64, String)>, pinned: bool, activated: bool, focus_epoch: u64, native_handle: Option<usize> }
+struct TranslationLifecycle { generation: u64, sequence: u64, ready: bool, pending: Option<(u64, String)>, mode: gateway::Mode, pinned: bool, activated: bool, focus_epoch: u64, native_handle: Option<usize> }
 impl TranslationLifecycle {
     fn begin(&mut self) -> u64 { self.generation = self.generation.wrapping_add(1).max(1); self.ready = false; self.pending = None; self.pinned = false; self.activated = false; self.native_handle = None; self.focus_epoch = self.focus_epoch.wrapping_add(1); self.generation }
     fn queue(&mut self, text: String) -> Option<(u64, String)> { self.focus_epoch = self.focus_epoch.wrapping_add(1); self.sequence = self.sequence.wrapping_add(1).max(1); let selection = (self.sequence, text); if self.ready { Some(selection) } else { self.pending = Some(selection); None } }
@@ -164,6 +167,36 @@ fn key_entry_for(provider: &str) -> Result<keyring_core::Entry, String> {
     let provider = key_provider(Some(provider))?;
     let modifiers = HashMap::from([("persistence", "Local")]);
     keyring_core::Entry::new_with_modifiers(SERVICE, provider, &modifiers).map_err(|e| format!("凭据存储不可用：{e}"))
+}
+
+#[tauri::command]
+fn get_gateway_config(state: State<'_, AppState>) -> Result<gateway::GatewayConfig, String> {
+    state.gateways.config()
+}
+
+#[tauri::command]
+fn save_gateway_config(state: State<'_, AppState>, config: gateway::GatewayConfig) -> Result<gateway::GatewayConfig, String> {
+    state.gateways.save(config)
+}
+
+#[tauri::command]
+fn set_gateway_key(state: State<'_, AppState>, connection_id: String, api_key: String) -> Result<(), String> {
+    state.gateways.set_key(&connection_id, &api_key)
+}
+
+#[tauri::command]
+fn clear_gateway_key(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
+    state.gateways.clear_key(&connection_id)
+}
+
+#[tauri::command]
+async fn fetch_gateway_models(state: State<'_, AppState>, connection_id: String) -> Result<Vec<gateway::GatewayModel>, String> {
+    state.gateways.fetch_models(&connection_id).await
+}
+
+#[tauri::command]
+fn set_preferred_mode(state: State<'_, AppState>, mode: gateway::Mode) -> Result<gateway::Mode, String> {
+    state.gateways.set_preferred_mode(mode)
 }
 
 #[tauri::command]
@@ -411,6 +444,62 @@ async fn translate_stream(window: tauri::WebviewWindow, state: State<'_, AppStat
 
 fn valid_stream_generation(requested: Option<u64>, current: Option<u64>) -> bool {
     requested.is_none() || requested == current
+}
+
+fn explanation_window_epoch(window: &tauri::WebviewWindow, state: &AppState) -> Result<(u64, u64), String> {
+    match window.label() {
+        "main" if state.main_closing.load(Ordering::SeqCst) => Err("窗口正在关闭".into()),
+        "main" => Ok((state.main_generation.load(Ordering::SeqCst), 0)),
+        "translation" => {
+            let lifecycle = state.translation.lock().map_err(|_| "读取解释窗口失败")?;
+            Ok((lifecycle.generation, lifecycle.sequence))
+        }
+        _ => Err("该窗口无权请求名词解释".into()),
+    }
+}
+
+#[tauri::command]
+async fn explain_stream(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    term: String,
+    question: String,
+    history: Vec<explanation::ExplainHistoryTurn>,
+    request_id: String,
+    window_generation: Option<u64>,
+    target_language: Option<String>,
+) -> Result<explanation::ExplainResult, String> {
+    let registry_key = stream_key(&window, &request_id)?;
+    let (receiver, epoch) = {
+        let mut registry = state.streams.lock().map_err(|_| "启动解释失败")?;
+        let epoch = explanation_window_epoch(&window, &state)?;
+        if !valid_stream_generation(window_generation, Some(epoch.0)) { return Err("窗口已关闭".into()); }
+        (registry.register(registry_key.clone())?, epoch)
+    };
+    let result = async {
+        let target_language = match target_language {
+            Some(language) => language,
+            None => state.settings.lock().map_err(|_| "读取设置失败")?.target_language.clone(),
+        };
+        let config = state.gateways.config()?;
+        let routes = explanation::ExplainRoutes {
+            chat_primary: config.chat_primary.as_ref().ok_or_else(|| "请先配置解释主模型".to_string())
+                .and_then(|route| state.gateways.resolve_route(route)),
+            chat_backup: config.chat_backup.as_ref().map(|route| state.gateways.resolve_route(route)),
+            search_primary: config.search_primary.as_ref().ok_or_else(|| "请先配置搜索主接口".to_string())
+                .and_then(|route| state.gateways.resolve_route(route)),
+            search_backup: config.search_backup.as_ref().map(|route| state.gateways.resolve_route(route)),
+        };
+        let input = explanation::ExplainInput { term, question, history, target_language };
+        let result = explanation::explain(&state.stream_client, routes, input, &request_id, receiver, |event| {
+            if explanation_window_epoch(&window, &state)? != epoch { return Err("窗口或选区已更新，解释已取消".into()); }
+            window.emit("explanation-event", event).map_err(|_| "无法显示解释内容".to_string())
+        }).await?;
+        if explanation_window_epoch(&window, &state)? != epoch { return Err("窗口或选区已更新，解释已取消".into()); }
+        Ok(result)
+    }.await;
+    if let Ok(mut registry) = state.streams.lock() { registry.active.remove(&registry_key); }
+    result
 }
 
 fn validate_expected_provider(expected: Option<&str>, actual: &str) -> Result<(), String> {
@@ -813,6 +902,12 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("无法打开浏览器：{e}"))
 }
 
+#[tauri::command]
+fn open_source(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = explanation::source_url(&url)?;
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| "无法打开来源，请检查默认浏览器".to_string())
+}
+
 // Tauri queues native destruction; do not reuse a label until it has left the manager.
 async fn wait_until_closed(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
     for _ in 0..150 {
@@ -1088,6 +1183,51 @@ async fn set_translation_pinned(window: tauri::WebviewWindow, state: State<'_, A
     state.translation.lock().map_err(|_| "切换固定状态失败")?.set_pinned(generation, pinned)
 }
 
+#[tauri::command]
+async fn set_translation_layout(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    generation: u64,
+    mode: gateway::Mode,
+) -> Result<(), String> {
+    if window.label() != "translation" { return Err("该窗口无权调整译文浮窗布局".into()); }
+    let _guard = state.window_operations.lock().await;
+    {
+        let mut lifecycle = state.translation.lock().map_err(|_| "调整浮窗布局失败")?;
+        if lifecycle.generation != generation { return Err("译文浮窗已关闭".into()); }
+        lifecycle.mode = mode;
+    }
+    let monitor = window.current_monitor().map_err(|_| "无法读取当前屏幕")?.ok_or("无法读取当前屏幕")?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let position = window.outer_position().map_err(|_| "无法读取浮窗位置")?;
+    apply_translation_layout(&window, mode, (position.x, position.y), area, scale)
+}
+
+fn apply_translation_layout(
+    window: &tauri::WebviewWindow,
+    mode: gateway::Mode,
+    target: (i32, i32),
+    area: &tauri::PhysicalRect<i32, u32>,
+    scale: f64,
+) -> Result<(), String> {
+    let layout = translation_layout(
+        mode,
+        target,
+        (area.position.x, area.position.y),
+        (area.size.width, area.size.height),
+        scale,
+    );
+    window.set_position(Position::Physical(PhysicalPosition::new(layout.position.0, layout.position.1)))
+        .map_err(|_| "调整浮窗位置失败")?;
+    // Use destination physical pixels so a reused window never sizes against its old display's DPI.
+    let physical_size = tauri::PhysicalSize::new(
+        (layout.logical_size.0 as f64 * scale).ceil() as u32,
+        (layout.logical_size.1 as f64 * scale).ceil() as u32,
+    );
+    window.set_size(physical_size).map_err(|_| "调整浮窗尺寸失败".to_string())
+}
+
 fn schedule_focus_dismissal(handle: tauri::AppHandle, generation: u64, epoch: u64) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(180)).await;
@@ -1145,10 +1285,21 @@ async fn open_translation(app: tauri::AppHandle) -> Result<(), String> {
     let text = state.pending.lock().map_err(|_| "读取选区失败")?.clone();
     if text.trim().is_empty() { return Err("没有获取到选中文字，请重新选择。".into()); }
     let existing = app.get_webview_window("translation");
-    let (generation, immediate) = {
+    cancel_window_streams(&state, "translation");
+    let (generation, mode, immediate) = {
         let mut lifecycle = state.translation.lock().map_err(|_| "打开译文浮窗失败")?;
-        let generation = if existing.is_none() { lifecycle.begin() } else { lifecycle.generation };
-        (generation, lifecycle.queue(text))
+        let generation = if existing.is_none() {
+            let generation = lifecycle.begin();
+            lifecycle.mode = match state.gateways.config() {
+                Ok(config) => config.mode,
+                Err(error) => {
+                    eprintln!("无法读取上次模式：{error}");
+                    gateway::Mode::Translate
+                }
+            };
+            generation
+        } else { lifecycle.generation };
+        (generation, lifecycle.mode, lifecycle.queue(text))
     };
     let window = match existing {
         Some(window) => window,
@@ -1165,8 +1316,9 @@ async fn open_translation(app: tauri::AppHandle) -> Result<(), String> {
         let mut lifecycle = state.translation.lock().map_err(|_| "打开译文浮窗失败")?;
         if lifecycle.generation == generation { lifecycle.native_handle = Some(hwnd.0 as usize); }
     }
-    let (x, y) = clamp_position(&window, (position.x, position.y), (position.x, position.y), (420, 350));
-    window.set_position(Position::Physical(PhysicalPosition::new(x, y))).map_err(|e| e.to_string())?;
+    let anchor = (position.x, position.y);
+    let monitor = monitor_at_anchor(&window, anchor)?;
+    apply_translation_layout(&window, mode, anchor, monitor.work_area(), monitor.scale_factor())?;
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
     if let Err(error) = hide_overlay_locked(&app, &state) { eprintln!("{error}"); }
@@ -1187,21 +1339,56 @@ fn translation_ready(window: tauri::WebviewWindow, state: State<'_, AppState>, g
 }
 
 fn clamp_position(window: &tauri::WebviewWindow, anchor: (i32, i32), target: (i32, i32), size: (i32, i32)) -> (i32, i32) {
-    if let Ok(monitors) = window.available_monitors() {
-        if let Some(m) = monitors.iter().find(|m| { let p = m.position(); let s = m.size(); contains_point((p.x, p.y), (s.width, s.height), anchor) }) {
-            // Window sizes are logical pixels; captured mouse and work-area coordinates
-            // are physical pixels. Scale for the destination display, not the display
-            // on which this hidden window happened to be created.
-            let area = m.work_area();
-            let p = area.position; let s = area.size;
-            return clamp_to_work_area(target, size, (p.x, p.y), (s.width, s.height), m.scale_factor());
-        }
+    if let Ok(monitor) = monitor_at_anchor(window, anchor) {
+        // Window sizes are logical pixels; captured mouse and work-area coordinates
+        // are physical pixels. Scale for the destination display, not the display
+        // on which this hidden window happened to be created.
+        let area = monitor.work_area();
+        let position = area.position;
+        let work_size = area.size;
+        return clamp_to_work_area(target, size, (position.x, position.y),
+            (work_size.width, work_size.height), monitor.scale_factor());
     }
     target
 }
 
+fn monitor_at_anchor(window: &tauri::WebviewWindow, anchor: (i32, i32)) -> Result<tauri::Monitor, String> {
+    let monitors = window.available_monitors().map_err(|_| "无法读取当前屏幕")?;
+    monitors.into_iter().find(|monitor| {
+        let position = monitor.position();
+        let size = monitor.size();
+        contains_point((position.x, position.y), (size.width, size.height), anchor)
+    }).ok_or_else(|| "无法读取当前屏幕".to_string())
+}
+
 fn contains_point(origin: (i32, i32), size: (u32, u32), point: (i32, i32)) -> bool {
     point.0 >= origin.0 && point.0 < origin.0 + size.0 as i32 && point.1 >= origin.1 && point.1 < origin.1 + size.1 as i32
+}
+
+#[derive(Debug, PartialEq)]
+struct TranslationLayout {
+    logical_size: (i32, i32),
+    position: (i32, i32),
+}
+
+fn translation_layout(
+    mode: gateway::Mode,
+    target: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (u32, u32),
+    scale: f64,
+) -> TranslationLayout {
+    let desired_height: f64 = match mode {
+        gateway::Mode::Translate => 350.0,
+        gateway::Mode::Explain => 560.0,
+    };
+    let width = 420.0_f64.min((work_size.0 as f64 / scale).floor()).max(1.0) as i32;
+    let height = desired_height.min((work_size.1 as f64 / scale).floor()).max(1.0) as i32;
+    let logical_size = (width, height);
+    TranslationLayout {
+        logical_size,
+        position: clamp_to_work_area(target, logical_size, work_origin, work_size, scale),
+    }
 }
 
 fn clamp_to_work_area(target: (i32, i32), logical_size: (i32, i32), origin: (i32, i32), size: (u32, u32), scale: f64) -> (i32, i32) {
@@ -1271,7 +1458,35 @@ mod window_lifecycle_tests {
 
 #[cfg(test)]
 mod placement_tests {
-    use super::{clamp_to_work_area, contains_point, OVERLAY_SIZE};
+    use super::{clamp_to_work_area, contains_point, gateway::Mode, translation_layout, TranslationLayout, OVERLAY_SIZE};
+
+    #[test]
+    fn reopened_explanation_keeps_followup_area_above_the_taskbar() {
+        assert_eq!(
+            translation_layout(Mode::Explain, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 560), position: (1500, 480) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Translate, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 350), position: (1500, 690) },
+        );
+    }
+
+    #[test]
+    fn reopened_explanation_recalculates_size_for_destination_dpi_and_work_area() {
+        assert_eq!(
+            translation_layout(Mode::Explain, (-2, 700), (-1280, 0), (1280, 720), 2.0),
+            TranslationLayout { logical_size: (420, 360), position: (-840, 0) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Explain, (590, 440), (0, 0), (600, 450), 1.5),
+            TranslationLayout { logical_size: (400, 300), position: (0, 0) },
+        );
+        assert_eq!(
+            translation_layout(Mode::Explain, (1900, 1000), (0, 0), (1920, 1040), 1.0),
+            TranslationLayout { logical_size: (420, 560), position: (1500, 480) },
+        );
+    }
 
     #[test]
     fn anchor_on_edge_keeps_offset_icon_within_work_area() {
@@ -1352,7 +1567,7 @@ fn main() {
             });
             capture::set_enabled(settings.enabled);
             capture::set_excluded_apps(settings.excluded_apps.clone());
-            app.manage(AppState { settings: Mutex::new(settings), pending: Mutex::new(String::new()), credential_lock: Mutex::new(()), capture_error: Mutex::new(None), translation: Mutex::new(TranslationLifecycle::default()), overlay: Mutex::new(overlay_lifecycle::OverlayLifecycle::default()), overlay_capture_epoch: AtomicU64::new(0), overlay_reclaim: Mutex::new(None), window_operations: tokio::sync::Mutex::new(()), main_snapshot: Mutex::new(None), main_closing: AtomicBool::new(false), main_close_epoch: AtomicU64::new(0), main_generation: AtomicU64::new(1), foreground_hook_active: AtomicBool::new(false), client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, aliyun_client: aliyun_http_client()?, stream_client: stream_http_client()?, config_path, streams: Mutex::new(StreamRegistry::default()) });
+            app.manage(AppState { settings: Mutex::new(settings), gateways: gateway::GatewayStore::load(config_path.with_file_name("gateways.json")), pending: Mutex::new(String::new()), credential_lock: Mutex::new(()), capture_error: Mutex::new(None), translation: Mutex::new(TranslationLifecycle::default()), overlay: Mutex::new(overlay_lifecycle::OverlayLifecycle::default()), overlay_capture_epoch: AtomicU64::new(0), overlay_reclaim: Mutex::new(None), window_operations: tokio::sync::Mutex::new(()), main_snapshot: Mutex::new(None), main_closing: AtomicBool::new(false), main_close_epoch: AtomicU64::new(0), main_generation: AtomicU64::new(1), foreground_hook_active: AtomicBool::new(false), client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, aliyun_client: aliyun_http_client()?, stream_client: stream_http_client()?, config_path, streams: Mutex::new(StreamRegistry::default()) });
             if let Err(error) = start_foreground_monitor(app.handle().clone()) { eprintln!("{error}"); }
 
             let show = MenuItem::with_id(app, "show", "打开一划", true, None::<&str>)?;
@@ -1461,7 +1676,7 @@ fn main() {
                 _ => { let _ = window.hide(); },
             }
         } })
-        .invoke_handler(tauri::generate_handler![overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, translation_auto_close_available, open_translation, translation_ready])
+        .invoke_handler(tauri::generate_handler![get_gateway_config, save_gateway_config, set_gateway_key, clear_gateway_key, fetch_gateway_models, set_preferred_mode, overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, explain_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, open_source, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, set_translation_layout, translation_auto_close_available, open_translation, translation_ready])
         .run(context)
         .expect("启动一划失败");
 }

@@ -1,14 +1,16 @@
 import './style.css';
+import { GatewaySettings, emptyGatewayConfig, type Mode, type GatewayConfig } from './gateway-settings';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { escapeLanguageMenu, languageChanged, moveLanguageOption, toggleLanguageMenu, type LanguageMenu } from './language-menu';
 import { createChunkBatcher } from './stream-batcher';
+import { ExplanationSession, type ExplanationEvent, type ExplainResult } from './explanation-session';
 
 type Provider = 'mymemory' | 'siliconflow' | 'aliyun' | 'deepseek' | 'openrouter' | 'openai' | 'zhipu' | 'moonshot' | 'gemini' | 'anthropic' | 'volcengine';
 type Settings = { enabled: boolean; excluded_apps: string[]; has_key: boolean; provider: Provider; model: string; view_model: string; source_language: string; target_language: string; capture_error?: string | null; credential_error?: string | null };
 type FreeModel = { id: string; name: string };
 type SelectionEvent = { text?: string; sequence?: number };
-type MainSnapshot = { page: Page; detailProvider: Provider | null; manualDraft: string; manualResult: string; manualStatus: string; workspaceId: string; freeModels: FreeModel[]; modelsLoaded: boolean; availableModels: Partial<Record<Provider, FreeModel[]>>; fields: Record<string, { value: string; checked?: boolean }>; scrollY: number };
+type MainSnapshot = { gatewayPageOpen?: boolean; gatewayConnectionId?: string | null; page: Page; detailProvider: Provider | null; manualDraft: string; manualResult: string; manualStatus: string; workspaceId: string; freeModels: FreeModel[]; modelsLoaded: boolean; availableModels: Partial<Record<Provider, FreeModel[]>>; fields: Record<string, { value: string; checked?: boolean }>; scrollY: number };
 type StreamChunk = { request_id: string; delta: string };
 type StreamRequest = { id: string; cancelled: boolean; started: boolean; unlisten?: () => void; finishChunks?: () => void };
 type TranslationLanguages = { sourceLanguage: string; targetLanguage: string; expectedProvider: Provider };
@@ -68,6 +70,10 @@ const cloudProviders: Record<CloudProvider, ProviderInfo> = {
 };
 let settings: Settings = { enabled: true, excluded_apps: [], has_key: false, provider: 'siliconflow', model: 'tencent/Hunyuan-MT-7B', view_model: 'tencent/Hunyuan-MT-7B', source_language: 'en', target_language: 'zh' };
 let page: Page = 'translate';
+let gatewayPageOpen = false;
+const gatewaySettings = new GatewaySettings(call, () => {
+  if (page === 'providers' && gatewayPageOpen) renderAtCurrentScroll();
+}, notify);
 let autostartStatus: AutostartStatus = 'disabled';
 let autostartBusy = true;
 let autostartInFlight = false;
@@ -96,7 +102,16 @@ let streamSerial = 0;
 let manualRequest: StreamRequest | undefined;
 let selectionRequest: StreamRequest | undefined;
 let selectionRunning = false;
+let translationAttempted = false;
+let selectionRetry = false;
 let selectionPinned = false;
+let selectionMode: Mode = 'translate';
+const modePins = { translate: false, explain: true };
+const modeScroll = { translate: 0, explain: 0 };
+let explanationRequest: StreamRequest | undefined;
+let selectionLoading = false;
+let pinSerial = 0;
+const explanationSession = new ExplanationSession(updateExplanationView);
 let languageMenu: LanguageMenu = null;
 let activeLanguageIndex = 0;
 let selectionSettings: Settings | null = null;
@@ -112,8 +127,9 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri) return invoke<T>(command, args);
   // The browser preview is deliberately read-only: it never pretends to call a translation service.
+  if (command === 'get_gateway_config') return emptyGatewayConfig() as T;
   if (command === 'get_settings') return { enabled: true, excluded_apps: [], has_key: false, provider: 'siliconflow', model: 'tencent/Hunyuan-MT-7B', view_model: args?.provider === 'siliconflow' || !args?.provider ? 'tencent/Hunyuan-MT-7B' : '', source_language: 'en', target_language: 'zh' } as T;
-  if (command === 'open_url') { window.open(String(args?.url), '_blank', 'noopener,noreferrer'); return undefined as T; }
+  if (command === 'open_url' || command === 'open_source') { window.open(String(args?.url), '_blank', 'noopener,noreferrer'); return undefined as T; }
   throw new Error('浏览器预览模式：请在桌面应用中使用此功能');
 }
 function newStreamRequest(): StreamRequest {
@@ -149,14 +165,15 @@ function stopManual() {
 }
 
 // Only in-process Rust memory retains these unsaved fields while the main webview
-// is closed; they are never written to disk. This includes an unsaved API key.
+// is closed; they are never written to disk. Existing provider drafts may include
+// an unsaved API key; gateway keys are excluded.
 function snapshotMain(): MainSnapshot {
   const fields: MainSnapshot['fields'] = {};
   document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input[id], textarea[id], select[id]').forEach(element => {
-    if (element.id === 'autostart') return;
+    if (element.id === 'autostart' || element.id === 'gateway-api-key') return;
     fields[element.id] = { value: element.value, ...(element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio') ? { checked: element.checked } : {}) };
   });
-  return { page, detailProvider, manualDraft, manualResult, manualStatus, workspaceId, freeModels, modelsLoaded, availableModels, fields, scrollY: window.scrollY };
+  return { gatewayPageOpen, gatewayConnectionId: gatewaySettings.selectedConnectionId, page, detailProvider, manualDraft, manualResult, manualStatus, workspaceId, freeModels, modelsLoaded, availableModels, fields, scrollY: window.scrollY };
 }
 let mainClosePending = false;
 async function closeMainWithDraft(closeId: number) {
@@ -172,13 +189,15 @@ async function restoreMain(snapshot: MainSnapshot | null) {
   workspaceId = snapshot.workspaceId || ''; freeModels = snapshot.freeModels || []; modelsLoaded = !!snapshot.modelsLoaded;
   Object.assign(availableModels, snapshot.availableModels || {});
   page = snapshot.page;
-  if (page === 'providers' && snapshot.detailProvider) await openProvider(snapshot.detailProvider);
+  if (page === 'providers' && snapshot.gatewayPageOpen) await openGatewaySettings(snapshot.gatewayConnectionId);
+  else if (page === 'providers' && snapshot.detailProvider) await openProvider(snapshot.detailProvider);
   else renderMain();
   for (const [id, field] of Object.entries(snapshot.fields || {})) {
-    if (id === 'autostart') continue;
+    if (id === 'autostart' || id === 'gateway-api-key') continue;
     const element = document.getElementById(id);
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
       element.value = field.value;
+      if (gatewayPageOpen) gatewaySettings.input(element);
       if (element instanceof HTMLInputElement && field.checked !== undefined) element.checked = field.checked;
     }
   }
@@ -196,8 +215,10 @@ function stopSelection(showStatus = false) {
     if (lastResult && status) { status.hidden = false; status.textContent = '已停止翻译，以上为部分译文。'; }
     else if (result) result.textContent = '已停止翻译';
     if (retry) retry.hidden = !lastSource;
+    selectionRetry = !!lastSource;
   }
   selectionRunning = false;
+  if (windowKind === 'translation') updateSelectionControls();
 }
 function notify(message: string, kind: 'success' | 'error' = 'success') {
   const toast = document.querySelector<HTMLElement>('#toast');
@@ -245,6 +266,7 @@ function mainPage() {
   <section class="manual"><div><span class="section-kicker">PASTE & TRANSLATE</span><h2>手动翻译</h2><p>遇到无法划词的应用，可以在这里粘贴文字。</p></div><label class="sr-only" for="manual-text">输入需要翻译的文字</label><textarea id="manual-text" rows="3" placeholder="在这里粘贴或输入文字…">${escapeHtml(manualDraft)}</textarea><div class="manual-actions"><span>内容仅在点击翻译后发送</span><button class="button primary" data-action="${manualWorking ? 'manual-stop' : 'manual-translate'}">${manualWorking ? '停止翻译' : `翻译文字 ${icons.arrow}`}</button></div><div id="manual-result" class="manual-result" ${manualResult || manualWorking ? '' : 'hidden'}>${escapeHtml(manualResult || (manualWorking ? '正在翻译…' : ''))}</div><p id="manual-status" class="error small" role="status" ${manualStatus ? '' : 'hidden'}>${escapeHtml(manualStatus)}</p></section>`;
 }
 function providersPage() {
+  if (gatewayPageOpen) return gatewaySettings.render();
   if (detailProvider) {
     const active = settings.provider === detailProvider;
     const content = detailLoading ? '<div class="provider-card provider-loading">正在读取服务配置…</div>'
@@ -254,6 +276,7 @@ function providersPage() {
   }
   const cards = (Object.keys(cloudProviders) as CloudProvider[]).map(provider => providerRow(provider));
   cards.push(providerRow('mymemory'));
+  cards.unshift(`<button class="provider-list-row" data-action="gateway-open"><span class="provider-icon provider-avatar-gateway">${icons.services}</span><span class="provider-list-copy"><strong>自定义网关</strong><span>名词解释 · 聊天与搜索主备路由</span></span><span class="provider-list-open">查看配置 ${icons.arrow}</span></button>`);
   return `<div class="page-head"><div><div class="eyebrow">MODEL PROVIDERS</div><h1>模型<span>接口。</span></h1><p class="lead">选择服务查看配置，按需切换当前翻译服务。</p></div><button class="text-link provider-discover" data-page="discover">寻找免费接口 ${icons.arrow}</button></div><div class="provider-list-heading"><span>服务商</span><span>当前：${escapeHtml(providerName(settings.provider))}</span></div><section class="provider-list" aria-label="模型接口服务商">${cards.join('')}</section>`;
 }
 function providerRow(provider: Provider) {
@@ -319,7 +342,16 @@ async function changeAutostart(enabled: boolean) {
   autostartInFlight = false; autostartBusy = false; updateAutostartView();
   if (autostartRefreshPending) { autostartRefreshPending = false; void refreshAutostart(); }
 }
-function go(next: Page) { page = next; detailGeneration++; detailProvider = null; detailSettings = null; detailLoading = false; detailError = ''; renderMain(); if (next === 'settings') void refreshAutostart(); window.scrollTo(0, 0); }
+function go(next: Page) { gatewayPageOpen = false; page = next; detailGeneration++; detailProvider = null; detailSettings = null; detailLoading = false; detailError = ''; renderMain(); if (next === 'settings') void refreshAutostart(); window.scrollTo(0, 0); }
+async function openGatewaySettings(selectedId?: string | null) {
+  gatewayPageOpen = true;
+  page = 'providers';
+  detailGeneration++;
+  detailProvider = null;
+  detailSettings = null;
+  await gatewaySettings.open(selectedId);
+  window.scrollTo(0, 0);
+}
 async function openProvider(provider: Provider) {
   const generation = ++detailGeneration;
   detailProvider = provider; detailSettings = null; detailError = ''; detailLoading = true;
@@ -441,6 +473,8 @@ async function handleMainClick(event: Event) {
   const target = button.dataset.page as Page | undefined;
   if (target) { go(target); return; }
   try {
+    if (button.dataset.action === 'gateway-open') { await openGatewaySettings(); return; }
+    if (button.dataset.action?.startsWith('gateway-')) { await gatewaySettings.action(button.dataset.action, button); return; }
     const provider = button.dataset.provider as Provider | undefined;
     if (provider) { await openProvider(provider); return; }
     if (button.dataset.url) { await call('open_url', { url: button.dataset.url }); return; }
@@ -477,7 +511,7 @@ function renderOverlay() {
 type LanguagePicker = Exclude<LanguageMenu, null>;
 const translationLanguages = [{ value: 'zh', label: '中文' }, { value: 'en', label: '英语' }, { value: 'ja', label: '日语' }];
 function languageOptions(kind: LanguagePicker) {
-  return kind === 'source' && selectionSettings?.provider !== 'mymemory'
+  return kind === 'source' && (selectionMode === 'explain' || selectionSettings?.provider !== 'mymemory')
     ? [{ value: 'auto', label: '自动检测' }, ...translationLanguages] : translationLanguages;
 }
 function pickerValue(kind: LanguagePicker) { return kind === 'source' ? selectionSourceLanguage : selectionTargetLanguage; }
@@ -516,27 +550,109 @@ function selectLanguage(kind: LanguagePicker, value: string) {
   if (kind === 'source') selectionSourceLanguage = value; else selectionTargetLanguage = value;
   updateTranslationLanguages();
   requireElement<HTMLButtonElement>(`#translation-${kind}-language`).focus();
-  if (changed && lastSource) void translateSelection(true);
+  if (changed && lastSource) {
+    stopCurrentSelection();
+    if (selectionMode === 'explain') {
+      explanationSession.select(lastSource);
+      void explainSelection();
+    } else void translateSelection(true);
+  }
 }
 function renderTranslation() {
   document.body.className = 'translation-body';
-  app.innerHTML = `<div class="translation-window"><header class="translation-header"><div class="translation-brand"><span class="translation-mark">${icons.spark}</span><strong>一划</strong><span class="translation-caption">选中即达</span></div><div class="translation-header-actions"><button class="icon-button pin-button" id="pin-translation" title="固定浮窗" aria-label="固定译文浮窗" aria-pressed="false">${icons.pin}</button><button class="icon-button" id="open-main" title="打开设置" aria-label="打开设置">${icons.settings}</button><button class="icon-button" id="close-translation" title="关闭" aria-label="关闭">${icons.close}</button></div></header><div class="translation-languages"><div class="language-picker"><button class="language-trigger" id="translation-source-language" role="combobox" aria-label="原文语言" aria-haspopup="listbox" aria-controls="translation-source-list" aria-expanded="false" disabled><span class="language-current"></span><span class="language-chevron" aria-hidden="true">⌄</span></button><div class="language-menu" id="translation-source-list" role="listbox" aria-label="原文语言" hidden></div></div><span aria-hidden="true">→</span><div class="language-picker"><button class="language-trigger" id="translation-target-language" role="combobox" aria-label="目标语言" aria-haspopup="listbox" aria-controls="translation-target-list" aria-expanded="false" disabled><span class="language-current"></span><span class="language-chevron" aria-hidden="true">⌄</span></button><div class="language-menu" id="translation-target-list" role="listbox" aria-label="目标语言" hidden></div></div></div><div class="translation-content"><div class="translation-label"><span>原文</span><span id="source-length"></span></div><p class="source-text" id="source-text">等待选中文字</p><div class="translation-divider"><span>${icons.translate}</span></div><div class="translation-label"><span>译文</span><span><span id="translation-provider"></span><span id="translation-progress"></span></span></div><div id="translation-result" class="translation-result" aria-live="polite">等待翻译</div><p id="translation-status" class="error small" role="status" hidden></p></div><footer class="translation-footer"><span>原文发送至所选服务商</span><div class="translation-actions"><button class="copy-action" id="retry-result" hidden>重试</button><button class="copy-action" id="copy-result" disabled>${icons.copy}<span>复制译文</span></button></div></footer></div><div id="toast" class="toast" role="status"></div>`;
+  app.innerHTML = `<div class="translation-window">
+    <header class="translation-header">
+      <div class="translation-brand"><span class="translation-mark">${icons.spark}</span><strong>一划</strong></div>
+      <div class="selection-mode" role="group" aria-label="模式">
+        <button data-mode="translate" aria-pressed="true">翻译</button>
+        <button data-mode="explain" aria-pressed="false">名词解释</button>
+      </div>
+      <div class="translation-header-actions">
+        <button class="icon-button pin-button" id="pin-translation" title="固定浮窗" aria-label="固定浮窗" aria-pressed="false">${icons.pin}</button>
+        <button class="icon-button" id="open-main" title="打开设置" aria-label="打开设置">${icons.settings}</button>
+        <button class="icon-button" id="close-translation" title="关闭" aria-label="关闭">${icons.close}</button>
+      </div>
+    </header>
+    <div class="translation-languages">
+      <div class="language-picker">
+        <button class="language-trigger" id="translation-source-language" role="combobox" aria-label="原文语言" aria-haspopup="listbox" aria-controls="translation-source-list" aria-expanded="false" disabled>
+          <span class="language-current"></span><span class="language-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="language-menu" id="translation-source-list" role="listbox" aria-label="原文语言" hidden></div>
+      </div>
+      <span aria-hidden="true">→</span>
+      <div class="language-picker">
+        <button class="language-trigger" id="translation-target-language" role="combobox" aria-label="目标语言" aria-haspopup="listbox" aria-controls="translation-target-list" aria-expanded="false" disabled>
+          <span class="language-current"></span><span class="language-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="language-menu" id="translation-target-list" role="listbox" aria-label="目标语言" hidden></div>
+      </div>
+    </div>
+    <div class="translation-content">
+      <div class="translation-label"><span>原文</span><span id="source-length"></span></div>
+      <p class="source-text" id="source-text">等待选中文字</p>
+      <section id="translation-pane" aria-label="译文">
+        <div class="translation-divider"><span>${icons.translate}</span></div>
+        <div class="translation-label"><span>译文</span><span><span id="translation-provider"></span><span id="translation-progress"></span></span></div>
+        <div id="translation-result" class="translation-result" aria-live="polite">等待翻译</div>
+        <p id="translation-status" class="error small" role="status" hidden></p>
+      </section>
+      <section id="explanation-pane" aria-label="名词解释" hidden>
+        <div id="explanation-rounds" aria-live="polite"></div>
+      </section>
+    </div>
+    <form id="explanation-followup" class="explanation-followup" hidden>
+      <label class="sr-only" for="followup-question">继续追问</label>
+      <textarea id="followup-question" rows="2" maxlength="4000" placeholder="继续追问…"></textarea>
+      <button class="button primary" id="send-followup" type="submit" disabled>发送</button>
+    </form>
+    <footer class="translation-footer">
+      <span id="selection-privacy">原文发送至所选服务商</span>
+      <div class="translation-actions">
+        <button class="copy-action" id="stop-result" hidden>停止</button>
+        <button class="copy-action" id="retry-result" hidden>重试</button>
+        <button class="copy-action" id="copy-result" disabled>${icons.copy}<span>复制译文</span></button>
+      </div>
+    </footer>
+  </div><div id="toast" class="toast" role="status"></div>`;
   updateTranslationLanguages();
-  const closeTranslation = () => { stopSelection(true); void call('dismiss_overlay', { generation: windowGeneration }).catch(error => notify(errorMessage(error), 'error')); };
+  const closeTranslation = () => { clearSelectionSession(); void call('dismiss_overlay', { generation: windowGeneration }).catch(error => notify(errorMessage(error), 'error')); };
   document.querySelector('#close-translation')?.addEventListener('click', closeTranslation);
-  requireElement<HTMLButtonElement>('#pin-translation').addEventListener('click', async event => {
-    const button = event.currentTarget as HTMLButtonElement;
-    button.disabled = true;
-    try {
-      selectionPinned = await call<boolean>('set_translation_pinned', { generation: windowGeneration, pinned: !selectionPinned });
-      button.setAttribute('aria-pressed', String(selectionPinned));
-      button.title = selectionPinned ? '取消固定' : '固定浮窗';
-    } catch (error) { notify(errorMessage(error), 'error'); }
-    finally { button.disabled = false; }
-  });
+  requireElement('#pin-translation').addEventListener('click', () => { void setSelectionPinned(!selectionPinned); });
   document.querySelector('#open-main')?.addEventListener('click', () => { void call('show_main').catch(error => notify(errorMessage(error), 'error')); });
-  document.querySelector('#copy-result')?.addEventListener('click', () => { void call('copy_text', { text: lastResult }).then(() => notify('译文已复制')).catch(error => notify(errorMessage(error), 'error')); });
-  document.querySelector('#retry-result')?.addEventListener('click', () => { void translateSelection(true); });
+  requireElement('#copy-result').addEventListener('click', () => {
+    const text = selectionMode === 'translate' ? lastResult : latestExplanation()?.text || '';
+    void call('copy_text', { text }).then(() => notify('已复制')).catch(error => notify(errorMessage(error), 'error'));
+  });
+  requireElement('#retry-result').addEventListener('click', () => {
+    if (selectionMode === 'translate') void translateSelection(true);
+    else void explainSelection(latestExplanation()?.question);
+  });
+  requireElement('#stop-result').addEventListener('click', stopCurrentSelection);
+  app.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(button => {
+    button.addEventListener('click', () => { void changeSelectionMode(button.dataset.mode as Mode); });
+  });
+  requireElement<HTMLFormElement>('#explanation-followup').addEventListener('submit', event => {
+    event.preventDefault();
+    const input = requireElement<HTMLTextAreaElement>('#followup-question');
+    const question = input.value.trim();
+    if (!question || explanationRequest || !lastSource || selectionLoading) return;
+    input.value = '';
+    void explainSelection(question);
+  });
+  requireElement('#followup-question').addEventListener('input', updateSelectionControls);
+  requireElement<HTMLTextAreaElement>('#followup-question').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      requireElement<HTMLFormElement>('#explanation-followup').requestSubmit();
+    }
+  });
+  requireElement('#explanation-rounds').addEventListener('click', event => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[data-source]');
+    if (!link) return;
+    event.preventDefault();
+    void call('open_source', { url: link.href }).catch(error => notify(`无法打开来源：${errorMessage(error)}`, 'error'));
+  });
   const languages = requireElement<HTMLElement>('.translation-languages');
   languages.addEventListener('pointerdown', event => { if ((event.target as Element).closest('[role=option]')) event.preventDefault(); });
   languages.addEventListener('click', event => {
@@ -569,9 +685,12 @@ function renderTranslation() {
     event.preventDefault();
     if (action.closeWindow) closeTranslation(); else setLanguageMenu(action.menu);
   });
+  updateSelectionControls();
 }
 async function translateSelection(retry = false, selectedText?: string) {
   stopSelection(); const generation = selectionGeneration; selectionRunning = true; lastResult = '';
+  translationAttempted = true;
+  selectionRetry = false;
   if (!retry) { lastSource = ''; selectionSettings = null; updateTranslationLanguages(); }
   const source = requireElement<HTMLParagraphElement>('#source-text');
   const length = requireElement<HTMLSpanElement>('#source-length');
@@ -584,6 +703,7 @@ async function translateSelection(retry = false, selectedText?: string) {
   retryButton.hidden = true; provider.textContent = ''; progress.textContent = '生成中…'; status.hidden = true; status.textContent = '';
   copy.disabled = true; source.textContent = '正在获取选中文字…'; length.textContent = '';
   result.innerHTML = '<span class="loading-dots"><i></i><i></i><i></i></span> 正在翻译'; result.classList.remove('error');
+  updateSelectionControls();
   try {
     const text = retry ? lastSource : selectedText ?? await call<string>('get_pending_selection');
     if (generation !== selectionGeneration) return;
@@ -628,8 +748,210 @@ async function translateSelection(retry = false, selectedText?: string) {
     if (lastResult) { status.hidden = false; status.textContent = `翻译中断，以上为部分译文：${errorMessage(error)}`; }
     else { result.textContent = errorMessage(error); result.classList.add('error'); }
     retryButton.hidden = !lastSource;
+    selectionRetry = !!lastSource;
+  } finally { updateSelectionControls(); }
+}
+function latestExplanation() {
+  return explanationSession.turns[explanationSession.turns.length - 1];
+}
+
+function updateSelectionControls() {
+  if (!document.querySelector('#translation-pane')) return;
+  const explain = selectionMode === 'explain';
+  requireElement('#translation-pane').hidden = explain;
+  requireElement('#explanation-pane').hidden = !explain;
+  requireElement('#explanation-followup').hidden = !explain;
+  const running = explain ? !!explanationRequest : selectionRunning;
+  const latest = latestExplanation();
+  app.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === selectionMode));
+    button.disabled = selectionLoading;
+  });
+  requireElement('#stop-result').hidden = !running;
+  requireElement('#retry-result').hidden = explain ? running || !latest || latest.state === 'complete' : !selectionRetry;
+  const copy = requireElement<HTMLButtonElement>('#copy-result');
+  copy.disabled = explain ? !latest?.text : !lastResult;
+  copy.querySelector('span')!.textContent = explain ? '复制回答' : '复制译文';
+  requireElement('#selection-privacy').textContent = explain ? '名词与对话发送至所选网关' : '原文发送至所选服务商';
+  const input = requireElement<HTMLTextAreaElement>('#followup-question');
+  requireElement<HTMLButtonElement>('#send-followup').disabled = running || selectionLoading || !lastSource || !input.value.trim();
+}
+
+function safeSourceUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) return parsed.href;
+  } catch { /* Invalid search URLs remain plain text. */ }
+  return null;
+}
+
+function updateExplanationView() {
+  const container = document.querySelector<HTMLElement>('#explanation-rounds');
+  if (!container) return;
+  const scroller = requireElement<HTMLElement>('.translation-content');
+  const followEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+  container.innerHTML = explanationSession.turns.map((turn, index) => {
+    const sources = turn.sources.map(source => {
+      const url = safeSourceUrl(source.url);
+      const title = escapeHtml(source.title || source.url);
+      return `<li>${url ? `<a data-source href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${title}${icons.external}</a>` : `<span>${title}</span>`}${source.snippet ? `<p>${escapeHtml(source.snippet)}</p>` : ''}</li>`;
+    }).join('');
+    const partial = turn.state === 'stopped' ? (turn.text ? '已停止 · 部分回答' : '已停止')
+      : turn.state === 'failed' ? `${turn.text ? '回答中断 · 部分回答。' : '解释失败：'}${turn.error}` : '';
+    return `<article class="explanation-round">
+      ${index === 0 ? '' : `<p class="followup-question">${escapeHtml(turn.question)}</p>`}
+      <div class="explanation-answer">${escapeHtml(turn.text)}</div>
+      ${turn.status ? `<p class="explanation-progress" role="status">${escapeHtml(turn.status)}</p>` : ''}
+      ${turn.notices.length ? `<p class="explanation-notices">${turn.notices.map(escapeHtml).join(' · ')}</p>` : ''}
+      ${partial ? `<p class="explanation-partial ${turn.state === 'failed' ? 'error' : ''}" role="status">${escapeHtml(partial)}</p>` : ''}
+      ${sources ? `<section class="explanation-sources" aria-label="搜索来源"><h3>来源</h3><ul>${sources}</ul></section>` : ''}
+    </article>`;
+  }).join('') || '<p class="explanation-empty">选中名词后，在这里查看解释并继续追问。</p>';
+  if (followEnd && selectionMode === 'explain') scroller.scrollTop = scroller.scrollHeight;
+  updateSelectionControls();
+}
+
+async function setSelectionPinned(pinned: boolean) {
+  const button = requireElement<HTMLButtonElement>('#pin-translation');
+  const serial = ++pinSerial;
+  const mode = selectionMode;
+  button.disabled = true;
+  try {
+    const actual = await call<boolean>('set_translation_pinned', { generation: windowGeneration, pinned });
+    modePins[mode] = actual;
+    if (serial !== pinSerial) return;
+    selectionPinned = actual;
+    button.setAttribute('aria-pressed', String(selectionPinned));
+    button.title = selectionPinned ? '取消固定' : '固定浮窗';
+    button.setAttribute('aria-label', button.title);
+  } catch (error) { notify(errorMessage(error), 'error'); }
+  finally { if (serial === pinSerial) button.disabled = false; }
+}
+
+function stopCurrentSelection() {
+  stopSelection(true);
+  explanationSession.stop();
+  cancelStream(explanationRequest);
+  explanationRequest = undefined;
+  updateSelectionControls();
+}
+
+function clearSelectionSession() {
+  stopCurrentSelection();
+  selectionLoading = false;
+  translationAttempted = false;
+  selectionRetry = false;
+  lastSource = '';
+  lastResult = '';
+  modeScroll.translate = 0;
+  modeScroll.explain = 0;
+  explanationSession.select('');
+  requireElement<HTMLTextAreaElement>('#followup-question').value = '';
+}
+
+async function changeSelectionMode(mode: Mode) {
+  if (selectionMode === mode || selectionLoading) return;
+  stopCurrentSelection();
+  const generation = selectionGeneration;
+  const scroller = requireElement<HTMLElement>('.translation-content');
+  modeScroll[selectionMode] = scroller.scrollTop;
+  selectionMode = mode;
+  void call('set_preferred_mode', { mode }).catch(error => notify(`无法记住模式：${errorMessage(error)}`, 'error'));
+  updateTranslationLanguages();
+  updateSelectionControls();
+  await updateSelectionLayout(mode);
+  if (generation !== selectionGeneration || selectionMode !== mode) return;
+  scroller.scrollTop = modeScroll[mode];
+  await setSelectionPinned(modePins[mode]);
+  if (generation !== selectionGeneration || selectionMode !== mode || !lastSource) return;
+  if (mode === 'explain' && !explanationSession.turns.length) void explainSelection();
+  if (mode === 'translate' && !translationAttempted) void translateSelection(true);
+}
+
+async function updateSelectionLayout(mode: Mode) {
+  if (!isTauri) return;
+  try { await call('set_translation_layout', { generation: windowGeneration, mode }); }
+  catch (error) { notify(`无法调整浮窗大小：${errorMessage(error)}`, 'error'); }
+}
+
+async function receiveSelection(selectedText?: string) {
+  clearSelectionSession();
+  if (selectionMode === 'translate') {
+    void setSelectionPinned(modePins.translate);
+    await translateSelection(false, selectedText);
+    return;
+  }
+  const generation = selectionGeneration;
+  selectionLoading = true;
+  selectionSettings = null;
+  modePins.explain = true;
+  requireElement('#translation-result').textContent = '等待翻译';
+  requireElement('#translation-result').classList.remove('error');
+  requireElement('#translation-status').hidden = true;
+  requireElement('#translation-provider').textContent = '';
+  requireElement('#translation-progress').textContent = '';
+  requireElement('#retry-result').hidden = true;
+  requireElement('#source-text').textContent = '正在获取选中文字…';
+  requireElement('#source-length').textContent = '';
+  updateTranslationLanguages();
+  updateSelectionControls();
+  try {
+    const text = selectedText ?? await call<string>('get_pending_selection');
+    if (generation !== selectionGeneration) return;
+    if (!text.trim()) throw new Error('没有获取到选中文字，请重新选择。');
+    lastSource = text;
+    explanationSession.select(text);
+    requireElement('#source-text').textContent = text;
+    requireElement('#source-length').textContent = `${text.length} 字符`;
+    try {
+      const current = await call<Settings>('get_settings');
+      if (generation !== selectionGeneration) return;
+      selectionSourceLanguage = current.provider === 'mymemory' ? current.source_language : 'auto';
+      selectionTargetLanguage = current.target_language;
+      selectionSettings = current;
+      updateTranslationLanguages();
+    } catch { notify('语言设置读取失败，本次使用默认语言', 'error'); }
+    if (generation !== selectionGeneration) return;
+    await setSelectionPinned(true);
+    if (generation !== selectionGeneration) return;
+    selectionLoading = false;
+    void explainSelection();
+  } catch (error) {
+    if (generation === selectionGeneration) requireElement('#source-text').textContent = errorMessage(error);
+  } finally {
+    if (generation === selectionGeneration) { selectionLoading = false; updateSelectionControls(); }
   }
 }
+
+async function explainSelection(question?: string) {
+  if (!lastSource || explanationRequest || selectionLoading) return;
+  if (explanationSession.term !== lastSource) explanationSession.select(lastSource);
+  const request = newStreamRequest();
+  explanationRequest = request;
+  const sourceLanguage = languageOptions('source').find(option => option.value === selectionSourceLanguage)?.label;
+  const initial = selectionSourceLanguage === 'auto' ? undefined : `请用一句定义、简短说明和一个例子解释这个名词。原文语言：${sourceLanguage}。`;
+  const args = explanationSession.begin(request.id, question || initial);
+  const scroller = requireElement<HTMLElement>('.translation-content');
+  scroller.scrollTop = scroller.scrollHeight;
+  try {
+    if (!isTauri) throw new Error('浏览器预览模式：请在桌面应用中使用此功能');
+    request.unlisten = await listen<ExplanationEvent>('explanation-event', event => {
+      if (!request.cancelled && explanationRequest === request) explanationSession.receive(event.payload);
+    });
+    if (request.cancelled || explanationRequest !== request) return;
+    request.started = true;
+    const result = await call<ExplainResult>('explain_stream', { ...args, requestId: request.id, windowGeneration, targetLanguage: selectionTargetLanguage });
+    if (!request.cancelled && explanationRequest === request) explanationSession.complete(request.id, result);
+  } catch (error) {
+    if (!request.cancelled && explanationRequest === request) explanationSession.fail(request.id, errorMessage(error));
+  } finally {
+    request.unlisten?.();
+    request.unlisten = undefined;
+    if (explanationRequest === request) explanationRequest = undefined;
+    updateSelectionControls();
+  }
+}
+
 async function bootstrap() {
   if (windowKind === 'overlay') {
     renderOverlay();
@@ -637,11 +959,18 @@ async function bootstrap() {
     return;
   }
   if (windowKind === 'translation') {
+    selectionLoading = true;
     renderTranslation();
-    document.addEventListener('visibilitychange', () => { if (document.hidden) stopSelection(true); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearSelectionSession(); });
     if (isTauri) void call<boolean>('translation_auto_close_available').then(available => { if (!available) notify('自动关闭暂不可用，可使用关闭按钮', 'error'); }).catch(() => {});
-    if (isTauri) { try { await listen<SelectionEvent>('selection', event => { const sequence = event.payload?.sequence; if (sequence !== undefined && sequence <= latestSelectionSequence) return; if (sequence !== undefined) latestSelectionSequence = sequence; void translateSelection(false, event.payload?.text); }); await call('translation_ready', { generation: windowGeneration }); } catch (error) { const result = requireElement<HTMLDivElement>('#translation-result'); result.textContent = `无法接收划词：${errorMessage(error)}`; result.classList.add('error'); } }
-    else { requireElement<HTMLParagraphElement>('#source-text').textContent = 'A little curiosity goes a long way.'; requireElement<HTMLDivElement>('#translation-result').textContent = '一点好奇心，可以走很远。'; }
+    try { selectionMode = (await call<GatewayConfig>('get_gateway_config')).mode; }
+    catch (error) { notify(`无法读取上次模式：${errorMessage(error)}`, 'error'); }
+    await updateSelectionLayout(selectionMode);
+    if (isTauri) await setSelectionPinned(modePins[selectionMode]);
+    selectionLoading = false;
+    updateSelectionControls();
+    if (isTauri) { try { await listen<SelectionEvent>('selection', event => { const sequence = event.payload?.sequence; if (sequence !== undefined && sequence <= latestSelectionSequence) return; if (sequence !== undefined) latestSelectionSequence = sequence; void receiveSelection(event.payload?.text); }); await call('translation_ready', { generation: windowGeneration }); } catch (error) { const result = requireElement<HTMLDivElement>('#translation-result'); result.textContent = `无法接收划词：${errorMessage(error)}`; result.classList.add('error'); } }
+    else { lastSource = 'A little curiosity goes a long way.'; lastResult = '一点好奇心，可以走很远。'; requireElement('#source-text').textContent = lastSource; requireElement('#translation-result').textContent = lastResult; updateSelectionControls(); }
     return;
   }
   let snapshot: MainSnapshot | null = null;
@@ -651,10 +980,10 @@ async function bootstrap() {
   }
   try { settings = await call<Settings>('get_settings'); } catch (error) { loadError = `无法读取应用状态：${errorMessage(error)}`; }
   await restoreMain(snapshot); if (page === 'settings') void refreshAutostart();
-  app.addEventListener('change', event => { const input = event.target as HTMLInputElement; if (input.id === 'autostart' && !autostartBusy) void changeAutostart(input.checked); });
+  app.addEventListener('change', event => { const input = event.target as HTMLInputElement; if (gatewayPageOpen) gatewaySettings.input(input); if (input.id === 'autostart' && !autostartBusy) void changeAutostart(input.checked); });
   app.addEventListener('click', event => { void handleMainClick(event); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { stopManual(); updateManualView(); } });
-  app.addEventListener('input', event => { const target = event.target as HTMLInputElement; if (target.id === 'workspace-id') workspaceId = target.value; if (target.id === 'manual-text') manualDraft = target.value; });
+  app.addEventListener('input', event => { const target = event.target as HTMLInputElement; if (gatewayPageOpen) gatewaySettings.input(target); if (target.id === 'workspace-id') workspaceId = target.value; if (target.id === 'manual-text') manualDraft = target.value; });
   if (isTauri) {
     try { await listen('autostart-changed', () => { if (page === 'settings') void refreshAutostart(); }); }
     catch (error) { notify(`无法同步开机启动状态：${errorMessage(error)}`, 'error'); }
