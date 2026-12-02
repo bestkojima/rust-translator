@@ -110,6 +110,8 @@ npm run tauri build
 rust-translator/
 ├── src/
 │   ├── main.ts                # 前端界面、翻译流程与窗口交互
+│   ├── gateway-settings.ts    # 网关、模型列表、主备路由设置
+│   ├── explanation-session.ts # 浮窗解释、追问与流事件隔离
 │   ├── language-menu.ts       # 浮窗语言菜单状态与键盘操作
 │   ├── stream-batcher.ts      # 首块即时、后续流式合批
 │   ├── style.css              # 页面与浮窗样式
@@ -119,6 +121,9 @@ rust-translator/
 │   │   ├── main.rs            # Tauri 命令、窗口、配置和服务商接入
 │   │   ├── autostart.rs       # 当前用户 Windows 启动项
 │   │   ├── capture.rs         # Windows 跨应用划词捕获
+│   │   ├── gateway.rs         # 网关配置、原生凭据与模型目录
+│   │   ├── explanation.rs     # 解释工具循环、来源与双路备用
+│   │   ├── explanation/tests.rs # 本地 HTTP 协议行为回归
 │   │   ├── overlay_lifecycle.rs # 图标就绪、隐藏与闲置回收状态
 │   │   └── streaming.rs       # 流式响应处理
 │   ├── capabilities/          # Tauri 权限配置
