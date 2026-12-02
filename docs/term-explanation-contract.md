@@ -86,3 +86,14 @@ type ExplanationEvent =
 3. 浮窗解释与追问（依赖 1）：拥有 TypeScript/CSS 与会话模块；不得改 Rust。依本契约对接 2，可与 2 并行。
 
 每条工作在独立分支实施，通过 merger 合入 feature/term-explanation；根集成者负责最终构建、说明、两轴审查与 PR。原有用户未跟踪 icon-source.png 不加入。
+
+## 已冻结的网关 Rust 接口（#2）
+
+- `AppState.gateways: gateway::GatewayStore`，网关元数据保存于应用配置目录的 `gateways.json`，原 `settings.json` 与原翻译凭据不变。
+- `GatewayStore::config(&self) -> Result<GatewayConfig, String>` 返回上文类型，连接只有 `has_key` / `credential_error` 状态；`Mode` 为序列化成 `translate` / `explain` 的 Rust enum。
+- `GatewayStore::resolve_route(&self, route: &GatewayRoute) -> Result<ResolvedGateway, String>` 在 Rust 内读取该接入点自己的凭据；`ResolvedGateway` 的公开字段为 `base_url`、`model`、`api_key`，不实现 `Debug` / `Serialize`，不得交给前端或日志。
+- `ResolvedGateway::endpoint(&self, resource: &str) -> Result<String, String>` 仅接受 `chat/completions`、`search/messages`、`models`，生成完整 URL。`base_url` 已规范化成含 `/v1` 的 API 地址，保留自定义路径。
+- `gateway::http_client()` 返回禁止重定向、正常验证 TLS 的 HTTP client；模型目录请求使用该 client。解释流式请求应继续使用已有禁止重定向的 stream client，避免继承模型目录的 30 秒总超时。
+- 六个 Tauri 命令与本文件既定名称、参数和返回类型一致。`save_gateway_config` 只保存接入点与路由，始终保留当前 mode；只有 `set_preferred_mode` 更新 mode。
+- 凭据 account 为 `gateway:{connection_id}`，沿用原应用 service 与 Windows 本地凭据库。更改规范化后的接入点地址或删除接入点时清除该接入点的旧 Key；界面要求用户为新地址重新保存 Key。同地址的名称修改保留 Key。
+- `supports_tool_call` 保留 `true` / `false` / 缺失三种含义，缺失不会过滤模型；空模型目录允许用户继续手动填写模型 ID。

@@ -2,6 +2,7 @@
 
 mod autostart;
 mod capture;
+mod gateway;
 mod overlay_lifecycle;
 mod streaming;
 
@@ -58,6 +59,7 @@ struct SettingsResponse {
 
 struct AppState {
     settings: Mutex<Settings>,
+    gateways: gateway::GatewayStore,
     pending: Mutex<String>,
     credential_lock: Mutex<()>,
     capture_error: Mutex<Option<String>>,
@@ -164,6 +166,36 @@ fn key_entry_for(provider: &str) -> Result<keyring_core::Entry, String> {
     let provider = key_provider(Some(provider))?;
     let modifiers = HashMap::from([("persistence", "Local")]);
     keyring_core::Entry::new_with_modifiers(SERVICE, provider, &modifiers).map_err(|e| format!("凭据存储不可用：{e}"))
+}
+
+#[tauri::command]
+fn get_gateway_config(state: State<'_, AppState>) -> Result<gateway::GatewayConfig, String> {
+    state.gateways.config()
+}
+
+#[tauri::command]
+fn save_gateway_config(state: State<'_, AppState>, config: gateway::GatewayConfig) -> Result<gateway::GatewayConfig, String> {
+    state.gateways.save(config)
+}
+
+#[tauri::command]
+fn set_gateway_key(state: State<'_, AppState>, connection_id: String, api_key: String) -> Result<(), String> {
+    state.gateways.set_key(&connection_id, &api_key)
+}
+
+#[tauri::command]
+fn clear_gateway_key(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
+    state.gateways.clear_key(&connection_id)
+}
+
+#[tauri::command]
+async fn fetch_gateway_models(state: State<'_, AppState>, connection_id: String) -> Result<Vec<gateway::GatewayModel>, String> {
+    state.gateways.fetch_models(&connection_id).await
+}
+
+#[tauri::command]
+fn set_preferred_mode(state: State<'_, AppState>, mode: gateway::Mode) -> Result<gateway::Mode, String> {
+    state.gateways.set_preferred_mode(mode)
 }
 
 #[tauri::command]
@@ -1352,7 +1384,7 @@ fn main() {
             });
             capture::set_enabled(settings.enabled);
             capture::set_excluded_apps(settings.excluded_apps.clone());
-            app.manage(AppState { settings: Mutex::new(settings), pending: Mutex::new(String::new()), credential_lock: Mutex::new(()), capture_error: Mutex::new(None), translation: Mutex::new(TranslationLifecycle::default()), overlay: Mutex::new(overlay_lifecycle::OverlayLifecycle::default()), overlay_capture_epoch: AtomicU64::new(0), overlay_reclaim: Mutex::new(None), window_operations: tokio::sync::Mutex::new(()), main_snapshot: Mutex::new(None), main_closing: AtomicBool::new(false), main_close_epoch: AtomicU64::new(0), main_generation: AtomicU64::new(1), foreground_hook_active: AtomicBool::new(false), client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, aliyun_client: aliyun_http_client()?, stream_client: stream_http_client()?, config_path, streams: Mutex::new(StreamRegistry::default()) });
+            app.manage(AppState { settings: Mutex::new(settings), gateways: gateway::GatewayStore::load(config_path.with_file_name("gateways.json")), pending: Mutex::new(String::new()), credential_lock: Mutex::new(()), capture_error: Mutex::new(None), translation: Mutex::new(TranslationLifecycle::default()), overlay: Mutex::new(overlay_lifecycle::OverlayLifecycle::default()), overlay_capture_epoch: AtomicU64::new(0), overlay_reclaim: Mutex::new(None), window_operations: tokio::sync::Mutex::new(()), main_snapshot: Mutex::new(None), main_closing: AtomicBool::new(false), main_close_epoch: AtomicU64::new(0), main_generation: AtomicU64::new(1), foreground_hook_active: AtomicBool::new(false), client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, aliyun_client: aliyun_http_client()?, stream_client: stream_http_client()?, config_path, streams: Mutex::new(StreamRegistry::default()) });
             if let Err(error) = start_foreground_monitor(app.handle().clone()) { eprintln!("{error}"); }
 
             let show = MenuItem::with_id(app, "show", "打开一划", true, None::<&str>)?;
@@ -1461,7 +1493,7 @@ fn main() {
                 _ => { let _ = window.hide(); },
             }
         } })
-        .invoke_handler(tauri::generate_handler![overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, translation_auto_close_available, open_translation, translation_ready])
+        .invoke_handler(tauri::generate_handler![get_gateway_config, save_gateway_config, set_gateway_key, clear_gateway_key, fetch_gateway_models, set_preferred_mode, overlay_ready, get_autostart_status, set_autostart_enabled, get_settings, save_settings, save_model, fetch_models, set_api_key, clear_api_key, translate_text, translate_stream, cancel_translation, refresh_free_models, get_pending_selection, copy_text, open_url, show_main, take_main_snapshot, close_main, dismiss_overlay, set_translation_pinned, translation_auto_close_available, open_translation, translation_ready])
         .run(context)
         .expect("启动一划失败");
 }
