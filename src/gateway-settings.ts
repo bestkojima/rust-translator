@@ -141,7 +141,19 @@ export class GatewaySettings {
       data-action="gateway-select" data-connection-id="${escapeHtml(connection.id)}" aria-pressed="${connection.id === this.selectedId}">
       <strong>${escapeHtml(connection.name)}</strong><span>${escapeHtml(connection.base_url)}</span>
       <small>${connection.credential_error ? '凭据读取失败' : connection.has_key ? '已保存密钥' : '未保存密钥'}</small></button>`).join('');
-    const modelLists = Object.entries(this.models).map(([id, models]) => `<datalist id="gateway-models-${escapeHtml(id)}">${models.map(model => `<option value="${escapeHtml(model.id)}" label="${escapeHtml(model.name)}${model.supports_tool_call === true ? ' · 支持工具调用' : model.supports_tool_call === false ? ' · 不支持工具调用' : ''}"></option>`).join('')}</datalist>`).join('');
+    const modelLists = Object.entries(this.models).map(([connectionId, models]) => {
+      const modelOptions = models.map(model => {
+        let toolCapabilityLabel = '';
+        if (model.supports_tool_call === true) {
+          toolCapabilityLabel = ' · 支持工具调用';
+        } else if (model.supports_tool_call === false) {
+          toolCapabilityLabel = ' · 不支持工具调用';
+        }
+        const modelLabel = `${model.name}${toolCapabilityLabel}`;
+        return `<option value="${escapeHtml(model.id)}" label="${escapeHtml(modelLabel)}"></option>`;
+      }).join('');
+      return `<datalist id="gateway-models-${escapeHtml(connectionId)}">${modelOptions}</datalist>`;
+    }).join('');
     return `${back}${heading}
       ${this.error ? `<p class="error" role="alert">${escapeHtml(this.error)}。可重新填写并保存，普通翻译不受影响。</p>` : ''}
       <fieldset class="gateway-form" ${this.busy ? 'disabled' : ''}>
